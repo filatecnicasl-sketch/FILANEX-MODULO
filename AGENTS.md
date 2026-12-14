@@ -97,6 +97,28 @@ tengan plazo cercano (los marcados "antes de enero"). Hacerlo sin interrumpir
 lo que esté pidiendo en ese momento. Cuando un punto se complete, quitarlo del
 archivo; cuando se acuerde algo nuevo que quede para más adelante, añadirlo.
 
+## Revisión permanente de propuestas
+
+- Cuando Francis solicite revisar propuestas, consultar directamente el buzón del servidor en modo de solo lectura, incluyendo todos los clientes y las propuestas pendientes y recientes. No pedir capturas si el acceso disponible permite consultar el buzón.
+- Analizar cada propuesta pendiente, revisar sus antecedentes y plantear a Francis soluciones concretas, distinguiendo lo comprobado, lo publicado y lo pendiente de verificar. Priorizar las incidencias que impidan trabajar o puedan afectar al histórico o a la impresión.
+- No responder, enviar comunicaciones ni cambiar el estado de las propuestas sin autorización expresa de Francis; para Montiel, no cerrar incidencias sin confirmación de Raquel. Si el acceso falla, comunicarlo sin afirmar que no hay propuestas.
+
+## Verificación obligatoria antes de publicar
+
+- **Versiones antes y después de cada despliegue (acordado 09/12/2026):** consultar la versión realmente servida en el entorno de destino y comprobar que las fuentes de partida reproducen ese artefacto o que sus diferencias están justificadas. Antes de publicar, verificar que la candidata conserva las correcciones ya publicadas y registrar la versión candidata y la de reversión. Después, contrastar `/api/version`, el artefacto que carga el navegador, `/api/health` y el flujo afectado sin escrituras de prueba en producción. Si no coinciden o no se puede verificar la base, detener el despliegue o revertirlo según corresponda.
+
+- **Demo autorizada por defecto (acordado 30/11/2026):** tras verificar los cambios, instalarlos sin pedir otra confirmación en el tenant de demo aislado `demototal`, o en la demo que el usuario indique para esa tarea. Comprobar antes que la versión candidata y la base no afectan a producción. Si el aislamiento no se puede verificar, detener el despliegue e informar del bloqueo.
+- **Autorización expresa obligatoria para producción (reiterado 18/11/2026):** no publicar ni desplegar en el programa utilizado por los clientes, ni escribir en sus datos, sin permiso explícito para esa acción. No enviar respuestas a Montiel/Raquel ni cambiar el estado de sus propuestas sin permiso explícito. La autorización de demo no se extiende a producción ni a comunicaciones. Presentar primero los resultados y los borradores para su aprobación.
+
+- **Iniciativa y fiabilidad (acordado 09/11/2026):** proponer de forma proactiva un entorno demo/pruebas aislado para cambios que afecten a datos o procesos importantes, sin esperar a que el usuario lo sugiera. La prioridad del usuario es la fiabilidad, verificar antes de publicar y evitar pérdidas de tiempo a sus clientes.
+- Un usuario «demo» dentro del tenant real NO aísla los datos. Usar un tenant y una base de datos de pruebas separados, comprobar ese aislamiento antes de escribir y reproducir la configuración, permisos, formatos y casos afectados. Copiar solo los datos necesarios, anonimizarlos cuando sea posible y no copiar secretos ni activar envíos reales de correo, AEAT u otras integraciones.
+- Mostrar al usuario los resultados del circuito completo en pruebas y sus límites antes de solicitar autorización para publicar. Tras el despliegue autorizado, verificar la versión servida y el funcionamiento en producción sin pruebas destructivas sobre datos reales; para las incidencias de Montiel, obtener la confirmación de Raquel antes de cerrar las propuestas.
+- Antes de subir o desplegar cambios, reproducir el problema y comprobar el circuito completo afectado: editar, vaciar campos, guardar, volver a abrir, consultar historial e imprimir cuando corresponda. Ejecutar las comprobaciones de sintaxis, lint, compilación y regresión aplicables.
+- Para taller, ejecutar `node scripts/prueba-regresion-taller.mjs` y `node scripts/prueba-impresion-taller.mjs` desde `server/`, con el cliente de desarrollo activo. La primera usa una base temporal `filanex_test_*` y `TEST_MONGODB_URI` (por defecto, MongoDB en `127.0.0.1:27019`); nunca usar datos reales para pruebas de escritura.
+- Verificar textos largos y más líneas que las previstas en el formato tanto en impresión del navegador como en PDF. Comprobar errores de conexión y guardados simultáneos en el editor de formatos.
+- No marcar propuestas como resueltas ni afirmar que un cambio está publicado sin resultados verificables. Distinguir comprobación local, despliegue y confirmación del cliente. No atribuir fallos a la caché sin evidencia.
+- No publicar ni responder propuestas sin autorización del usuario. Si falta una comprobación, explicar cuál antes de dar el trabajo por terminado.
+
 ## Development Hints
 
 - **Adding a new API endpoint**: add the route file under `server/src/routes/`, import it in `server/src/routes/index.js`, and mount it after `requiereAuth`/`middlewareEmpresa` unless it must be public. Use tenant models via `modeloTenant` if you add a new collection.
