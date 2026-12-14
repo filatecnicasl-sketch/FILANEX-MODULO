@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { usePermisos } from "../../lib/usePermisos.js";
 import { Link, useSearchParams } from "react-router-dom";
 import CabeceraPagina from "../../components/CabeceraPagina.jsx";
 import { EstadoVacio, euros } from "../../components/ui.jsx";
@@ -109,7 +110,7 @@ const CLASES_PILL_ESTADO = {
 
 // Vista kanban (referencia RO App /orders/board): una columna por estado,
 // tarjetas arrastrables que cambian el estado de la orden al soltarse.
-function TableroKanban({ ordenes, onMover, onEditar, onFacturar, onRecepcion, onEntrega, onBorrar }) {
+function TableroKanban({ puedeFacturar, ordenes, onMover, onEditar, onFacturar, onRecepcion, onEntrega, onBorrar }) {
   // Auto-scroll de la ventana mientras se arrastra: sin esto, las tarjetas
   // que están abajo del todo no se pueden llevar a las columnas de arriba
   // (el navegador no desplaza la página al arrastrar en todos los casos).
@@ -251,7 +252,7 @@ function TableroKanban({ ordenes, onMover, onEditar, onFacturar, onRecepcion, on
                       >
                         Editar
                       </button>
-                      {!o.factura && ["finalizado", "entregado"].includes(o.estado) && (
+                      {puedeFacturar && !o.factura && ["finalizado", "entregado"].includes(o.estado) && (
                         <button
                           onClick={() => onFacturar(o)}
                           className="text-[0.6875rem] text-amber-600 hover:underline"
@@ -261,10 +262,10 @@ function TableroKanban({ ordenes, onMover, onEditar, onFacturar, onRecepcion, on
                       )}
                       <button
                         onClick={() => onBorrar(o)}
-                        title="Borrar orden"
+                        title="Archivar orden sin borrar su historial"
                         className="text-[0.6875rem] text-rose-400 hover:text-rose-600 hover:underline"
                       >
-                        Borrar
+                        Archivar
                       </button>
                     </span>
                   </div>
@@ -316,6 +317,8 @@ function AdjuntoValoracion({ orden }) {
 }
 
 export default function TallerOrdenesPage() {
+  const permisos = usePermisos();
+  const puedeFacturar = permisos === null || permisos?.includes("ventas");
   const [lista, setLista] = useState(null);
   const [error, setError] = useState(null);
   const [recepcion, setRecepcion] = useState(false);
@@ -378,12 +381,7 @@ export default function TallerOrdenesPage() {
   }
 
   async function borrar(o) {
-    const texto = o.factura
-      ? `La orden ${o.numero} tiene la factura ${o.numeroFactura ?? "asociada"}.\n\n` +
-        `La factura NO se borra: es un documento legal y queda registrada (se reimprime igual, con los datos de la reparación).\n` +
-        `Se borra solo la orden: sus fotos, el historial del vehículo y los tiempos de los operarios.\n\n` +
-        `¿Borrar la orden?`
-      : `¿Borrar la orden ${o.numero}?\nSe borran también sus fotos, el historial del vehículo y los tiempos de los operarios.`;
+    const texto = `¿Archivar la orden ${o.numero}?\nSe conservan la orden, sus fotos, el historial del vehículo, los tiempos y cualquier factura vinculada. Dejará de aparecer en el tablero habitual.`;
     if (!window.confirm(texto)) return;
     const r = await fetch(`/api/taller/ordenes/${o._id}`, { method: "DELETE" });
     if (r.ok) cargar();
@@ -482,6 +480,7 @@ export default function TallerOrdenesPage() {
             onMover={cambiarEstado}
             onEditar={setOrdenForm}
             onFacturar={facturar}
+            puedeFacturar={puedeFacturar}
             onRecepcion={setRecepcionOT}
             onEntrega={(o) => setFinalizando({ orden: o, destino: o.estado })}
             onBorrar={borrar}
@@ -585,7 +584,7 @@ export default function TallerOrdenesPage() {
                       <button onClick={() => setOrdenForm(o)} className="text-xs text-accent hover:underline mr-3 ml-1">
                         Editar
                       </button>
-                      {o.factura ? (
+                      {puedeFacturar && (o.factura ? (
                         <Link to="/ventas" className="text-xs text-emerald-300 hover:underline mr-3">
                           Facturada
                         </Link>
@@ -595,9 +594,9 @@ export default function TallerOrdenesPage() {
                             Facturar
                           </button>
                         )
-                      )}
+                      ))}
                       <button onClick={() => borrar(o)} className="text-xs text-rose-400 hover:underline">
-                        Borrar
+                        Archivar
                       </button>
                     </td>
                   </tr>

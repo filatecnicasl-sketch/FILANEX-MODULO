@@ -21,6 +21,7 @@ export default function BuscadorEntidad({
   onTexto,
   placeholder = "Escribe para buscar…",
   required = false,
+  priorizarCodigo = false,
 }) {
   const abierto = typeof onTexto === "function";
   const seleccionada = opciones.find((o) => String(o._id) === String(valorId));
@@ -50,12 +51,19 @@ export default function BuscadorEntidad({
   // Teléfono: se compara sin espacios para encontrar "600 123 456"
   // escribiendo "600123456" (o al revés).
   const qDigitos = q.replace(/[\s.-]/g, "");
+  const porCodigo = priorizarCodigo && q.trim()
+    ? opciones.filter((opcion) => normalizar(opcion.codigo) === q.trim())
+    : [];
   const filtradas = (
-    q
+    porCodigo.length ? porCodigo : q
       ? opciones.filter((o) => {
-          if (normalizar(o.nombre).includes(q) || normalizar(o.nif ?? o.secundario).includes(q)) return true;
-          const tel = normalizar(o.telefono ?? "").replace(/[\s.-]/g, "");
-          return tel.length > 0 && qDigitos.length >= 3 && tel.includes(qDigitos);
+          if ([o.nombre, o.codigo, o.nif ?? o.secundario].some(dato => normalizar(dato).includes(q))) return true;
+          const matriculas = o.matriculas ?? [];
+          if (qDigitos && matriculas.some((m) => normalizar(m).replace(/[\s.-]/g, "").includes(qDigitos))) return true;
+          return [o.telefono, o.telefono2].some((telefono) => {
+            const tel = normalizar(telefono ?? "").replace(/[\s.-]/g, "");
+            return tel.length > 0 && qDigitos.length >= 3 && tel.includes(qDigitos);
+          });
         })
       : opciones
   ).slice(0, 50);
@@ -64,7 +72,7 @@ export default function BuscadorEntidad({
     setTexto(op.nombre);
     setListaAbierta(false);
     onElegir?.(op);
-    if (abierto) onTexto(op.nombre);
+    if (abierto) onTexto(op.nombre, op);
   }
 
   function limpiar() {
@@ -161,9 +169,9 @@ export default function BuscadorEntidad({
                   i === resaltada ? "bg-accent/10" : ""
                 }`}
               >
-                <span className="block truncate text-slate-700">{o.nombre}</span>
+                <span className="block truncate text-slate-700">{o.codigo ? `Ficha ${o.codigo} · ` : ""}{o.nombre}{o.archivado ? " (archivado)" : ""}</span>
                 {(o.nif ?? o.secundario) && (
-                  <span className="block text-xs text-slate-400 num">{o.nif ?? o.secundario}</span>
+                  <span className="block text-xs text-slate-500 num">{[o.nif ?? o.secundario, o.telefono, o.telefono2].filter(Boolean).join(" · ")}</span>
                 )}
               </button>
             ))

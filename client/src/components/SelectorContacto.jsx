@@ -1,5 +1,6 @@
 import { useState } from "react";
 import BuscadorEntidad from "./BuscadorEntidad.jsx";
+import ConflictoCliente from "./ConflictoCliente.jsx";
 import { invalidarClientesLigeros } from "../lib/clientesLigeros.js";
 
 // Selector de cliente/proveedor con buscador unificado (BuscadorEntidad) y
@@ -22,6 +23,7 @@ export default function SelectorContacto({ tipo = "cliente", contactos, valor, o
   const [guardando, setGuardando] = useState(false);
   const [docsPend, setDocsPend] = useState([]);
   const [error, setError] = useState(null);
+  const [conflicto, setConflicto] = useState(null);
 
   const esCliente = tipo === "cliente";
   const url = esCliente ? "/api/clientes" : "/api/proveedores";
@@ -64,15 +66,18 @@ export default function SelectorContacto({ tipo = "cliente", contactos, valor, o
     if (!r.ok) throw new Error("No se pudo subir la documentación");
   }
 
-  async function crear() {
+  async function crear(motivo) {
+    if (guardando) return;
     setGuardando(true);
     setError(null);
+    setConflicto(null);
     try {
       const r = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           nombre: nuevo.nombre.trim(),
+          ...(typeof motivo === "string" ? { confirmacionIdentidad: { motivo } } : {}),
           nif: nuevo.nif.trim() || undefined,
           telefono: nuevo.telefono.trim() || undefined,
           email: nuevo.email.trim() || undefined,
@@ -88,7 +93,10 @@ export default function SelectorContacto({ tipo = "cliente", contactos, valor, o
         }),
       });
       const datos = await r.json();
-      if (!r.ok) throw new Error(datos.error || "Error al crear");
+      if (!r.ok) {
+        if (esCliente && r.status === 409) setConflicto(datos);
+        throw new Error(datos.error || "Error al crear");
+      }
       // El cliente ya existe: subir la documentación elegida. Si falla, el
       // cliente no se pierde — solo avisamos para adjuntarla luego.
       if (esCliente && docsPend.length) {
@@ -233,7 +241,20 @@ export default function SelectorContacto({ tipo = "cliente", contactos, valor, o
             </label>
           </div>
         )}
-        {error && <p className="text-xs text-red-400">{error}</p>}
+        {error && !conflicto && <p className="text-xs text-red-600">{error}</p>}
+        <ConflictoCliente conflicto={conflicto} guardando={guardando} onConfirmar={crear} onElegir={async ficha => {
+          if (docsPend.length) {
+            setError("Conserva estos archivos: para usar otra ficha, retíralos del alta y adjúntalos expresamente a esa ficha después.");
+            window.alert("Los documentos siguen seleccionados. Retíralos del alta antes de elegir una ficha existente y adjúntalos después a la ficha correcta.");
+            return;
+          }
+          onCreado?.(ficha);
+          onChange(ficha._id);
+          onPendiente?.(false);
+          setCreando(false);
+          setConflicto(null);
+          setNuevo(VACIO);
+        }} />
         <div className="flex items-center gap-2 pt-1">
           <button
             type="button"
@@ -261,7 +282,7 @@ export default function SelectorContacto({ tipo = "cliente", contactos, valor, o
         opciones={contactos}
         valorId={valor}
         onElegir={(op) => onChange(op?._id ?? "")}
-        placeholder={`Buscar ${etiqueta} por nombre o NIF…`}
+        placeholder={esCliente ? "Buscar cliente por nombre, NIF, teléfono o matrícula…" : "Buscar proveedor por nombre o NIF…"}
       />
       <button
         type="button"

@@ -2,6 +2,7 @@ import { Router } from "express";
 import path from "node:path";
 import { leerArchivo, existeArchivo } from "../services/storage.js";
 import { requiereAuth } from "../middleware/auth.js";
+import { puedeLeerAdjunto } from "../config/permisos.js";
 
 const MIME = {
   ".png": "image/png",
@@ -36,7 +37,7 @@ async function servirArchivo(res, next, prefijo, ruta) {
     res.setHeader("Content-Type", contentType);
     // private: son archivos de la empresa (extractos, firmas, fotos);
     // ningún proxy o caché compartida debe guardarlos.
-    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("Cache-Control", "private, no-store");
     // Un SVG subido puede llevar <script>: se sirve sin permitir scripts
     // para que no ejecute JS en el origen de la aplicación.
     if (ext === ".svg") {
@@ -58,7 +59,8 @@ async function servirArchivo(res, next, prefijo, ruta) {
 router.get("/uploads/*", requiereAuth, async (req, res, next) => {
   const ruta = req.params[0] || "";
   const slug = req.usuario?.t;
-  if (!slug || !ruta.startsWith(`${slug}/`)) {
+  res.set("Cache-Control", "private, no-store");
+  if (!slug || !ruta.startsWith(`${slug}/`) || !puedeLeerAdjunto(req.usuario, ruta.split("/")[1])) {
     return res.status(403).json({ error: "No tienes acceso a este archivo" });
   }
   await servirArchivo(res, next, "uploads", ruta);

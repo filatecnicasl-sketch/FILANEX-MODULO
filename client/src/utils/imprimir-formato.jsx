@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { PrintSheet } from "../editor/PrintSheet.jsx";
 import { urlApiConSesion } from "../lib/sesion.js";
+import { paginarParte } from "../../../server/src/services/paginarParte.js";
 
 /**
  * Imprime una plantilla del editor de formatos (Sistema → Formatos) rellena
@@ -98,6 +99,12 @@ export async function imprimirFormato(template, formData, signatures = {}) {
     esperarImagenes(),
     ...stylesheetLoads,
   ]).catch(() => {});
+  try {
+    paginarParte(cont);
+  } catch (err) {
+    limpiar();
+    throw err;
+  }
   printWindow.focus();
   timeoutId = setTimeout(limpiar, 120000);
   printWindow.print();

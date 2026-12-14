@@ -10,6 +10,7 @@ import Tenant from "../models/plataforma/Tenant.js";
 import { firmarToken } from "../services/jwt.js";
 import { verificarContrasena, hashContrasena } from "./usuarios.js";
 import { requiereAuth } from "../middleware/auth.js";
+import { tieneRestricciones } from "../config/permisos.js";
 import { prefijoBd } from "../config/db.js";
 
 const router = Router();
@@ -141,6 +142,9 @@ router.get("/me", requiereAuth, (req, res) => {
     rol: req.usuario.rol,
     superadmin: !!req.usuario.superadmin,
     empresa: req.usuario.t,
+    // null = sin restricciones (administrador o cuenta sin configurar);
+    // lista = secciones que el administrador le ha permitido.
+    permisos: tieneRestricciones(req.usuario) ? req.usuario.permisos : null,
   });
 });
 

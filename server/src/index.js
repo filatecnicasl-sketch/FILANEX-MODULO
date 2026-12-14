@@ -197,7 +197,7 @@ app.use((err, req, res, next) => {
   // Errores de validación con estado propio (p. ej. líneas de factura
   // absurdas): se devuelve el mensaje claro al usuario, no un 500.
   if (Number.isInteger(err?.status) && err.status >= 400 && err.status < 500) {
-    return res.status(err.status).json({ error: err.message });
+    return res.status(err.status).json({ error: err.message, ...(err.codigo ? { codigo: err.codigo } : {}), ...(err.candidatos ? { candidatos: err.candidatos } : {}) });
   }
   console.error(err?.stack || err?.message || err);
   res.status(500).json({ error: "Error interno del servidor" });

@@ -1,6 +1,7 @@
 // Preferencias de avisos y avisos vigentes (Sistema → Notificaciones).
 // Los avisos se calculan en vivo a partir de los datos: no se persisten.
 import { Router } from "express";
+import { permiteArea } from "../config/permisos.js";
 import Empresa from "../models/Empresa.js";
 import FacturaVenta from "../models/FacturaVenta.js";
 import FacturaCompra from "../models/FacturaCompra.js";
@@ -30,7 +31,7 @@ router.get("/", async (req, res, next) => {
     const avisos = [];
     const hoy = new Date();
 
-    if (prefs.vencidas || prefs.proximas) {
+    if (permiteArea(req.usuario, "tesoreria") && (prefs.vencidas || prefs.proximas)) {
       const facturas = await FacturaVenta.find({ estado: "emitida" })
         .populate("cliente", "nombre")
         .lean();
@@ -68,7 +69,7 @@ router.get("/", async (req, res, next) => {
       avisos.sort((a, b) => a.dias - b.dias);
     }
 
-    if (prefs.ocr) {
+    if (permiteArea(req.usuario, "compras") && prefs.ocr) {
       const [facturasPend, albaranesPend] = await Promise.all([
         FacturaCompra.countDocuments({ estado: "pendiente_revision" }),
         AlbaranCompra.countDocuments({ estado: "borrador" }),
@@ -83,7 +84,7 @@ router.get("/", async (req, res, next) => {
       }
     }
 
-    if (prefs.agendaEventos) {
+    if (permiteArea(req.usuario, "agenda") && prefs.agendaEventos) {
       const hoy0 = new Date();
       hoy0.setHours(0, 0, 0, 0);
       const hoyFin = new Date(hoy0);

@@ -25,6 +25,7 @@ const albaranCompraSchema = new Schema(
     },
     pedido: { type: Schema.Types.ObjectId, ref: "PedidoCompra" },
     facturaCompra: { type: Schema.Types.ObjectId, ref: "FacturaCompra" },
+    trabajoCarpinteria: { type: Schema.Types.ObjectId, ref: "TrabajoCarpinteria" },
     // Taller: líneas de este albarán enviadas a órdenes de reparación
     // (materiales). Trazabilidad cruzada con OrdenTrabajo.albaranesCompra.
     ordenesTaller: [

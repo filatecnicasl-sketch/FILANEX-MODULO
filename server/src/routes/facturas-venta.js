@@ -1,6 +1,9 @@
 import { Router } from "express";
+import { createHash } from "node:crypto";
+import { Types } from "mongoose";
 import FacturaVenta from "../models/FacturaVenta.js";
 import AlbaranVenta from "../models/AlbaranVenta.js";
+import Presupuesto from "../models/Presupuesto.js";
 import Empresa from "../models/Empresa.js";
 import RegistroFacturacion from "../models/RegistroFacturacion.js";
 import { generarPdfFactura } from "../services/factura-pdf.js";
@@ -27,6 +30,7 @@ import { leerArchivo, guardarArchivo, urlPublica } from "../services/storage.js"
 import Cliente from "../models/Cliente.js";
 import Contador from "../models/Contador.js";
 import { contextoActual, conContexto, slugActual } from "../models/tenant.js";
+import { proteccionFacturacionActiva } from "../services/referenciasEntidad.js";
 import { contextoTrasSubida } from "../middleware/empresa.js";
 import { uploadMemoria } from "../middleware/upload.js";
 
@@ -42,6 +46,9 @@ function inicioDelDia(valor) {
 // Añade información de tesorería derivada (no persistida) a cada factura.
 function conTesoreria(f) {
   const obj = f.toObject ? f.toObject() : f;
+  if (obj.estado !== "borrador" && obj.clienteFiscal && obj.cliente && typeof obj.cliente === "object" && obj.cliente.nombre !== undefined) {
+    obj.cliente = { ...obj.cliente, ...obj.clienteFiscal };
+  }
   return { ...obj, cobrado: f.cobrado(), estadoCobro: f.estadoCobro() };
 }
 
@@ -167,23 +174,13 @@ router.post("/autofacturas/ocr", subidaAutofactura.single("documento"), contexto
         }
       }
 
-      // Contraparte → cliente: se identifica por NIF (y si no, por nombre
-      // exacto, avisando). Si no existe, se da de alta con los datos leídos,
-      // igual que en la importación histórica.
       let cliente = null;
       if (nifOcr) {
-        cliente = await Cliente.findOne({ nif: normalizarNIF(nifOcr) });
-      }
-      if (!cliente && nombreContraparte) {
-        const objetivo = nombreContraparte.toLowerCase();
-        const candidatos = await Cliente.find({}).select("nombre").limit(2000).lean();
-        const porNombre = candidatos.find((c) => String(c.nombre ?? "").trim().toLowerCase() === objetivo);
-        if (porNombre) {
-          cliente = porNombre;
-          avisos.push(
-            "La contraparte se ha identificado por el nombre: el NIF leído no coincide con el de su ficha. Revísalo antes de validar."
-          );
-        }
+        const objetivo = normalizarNIF(nifOcr);
+        const candidatos = await Cliente.find({ archivado: { $ne: true } }).select("nombre nif");
+        const fiscales = candidatos.filter(ficha => normalizarNIF(ficha.nif) === objetivo);
+        if (fiscales.length > 1) return res.status(409).json({ error: "Hay varias fichas con el NIF leído. Revisa las fichas en Clientes antes de registrar la autofactura." });
+        cliente = fiscales[0] ?? null;
       }
       if (!cliente) {
         if (!nifOcr || !validarNIF(nifOcr)) {
@@ -303,6 +300,8 @@ router.post("/", async (req, res, next) => {
     const empresa = await Empresa.findOne();
     const datos = {
       ...req.body,
+      estado: "borrador",
+      tipoFactura: "F1",
       lineas,
       ...totales,
       empresa: empresa?._id,
@@ -347,6 +346,7 @@ router.put("/:id", async (req, res, next) => {
         error: "Solo se pueden modificar facturas en borrador. Una factura validada debe corregirse mediante una rectificativa",
       });
     }
+    if (factura.emisionEnCurso) return res.status(409).json({ error: "La emisión está pendiente de revisión. Contacta con soporte antes de modificar la factura." });
     const anoDoc = new Date(factura.fechaExpedicion ?? Date.now()).getFullYear();
     if (await ejercicioCerrado(anoDoc)) {
       return res.status(409).json({ error: errorEjercicioCerrado(anoDoc) });
@@ -407,9 +407,13 @@ router.put("/:id", async (req, res, next) => {
       }));
       if (!req.body.vencimiento) cambios.vencimiento = cambios.plazos[n - 1].fecha;
     }
-    Object.assign(factura, cambios);
-    await factura.save();
-    res.json(factura);
+    const actualizada = await FacturaVenta.findOneAndUpdate(
+      { _id: factura._id, estado: "borrador", emisionEnCurso: null },
+      { $set: cambios },
+      { new: true, runValidators: true }
+    );
+    if (!actualizada) return res.status(409).json({ error: "La factura ha cambiado o tiene una emisión pendiente de revisión." });
+    res.json(actualizada);
   } catch (err) {
     next(err);
   }
@@ -417,7 +421,7 @@ router.put("/:id", async (req, res, next) => {
 
 // Emite la factura: número por serie, registro de alta con huella
 // encadenada, QR y (si hay certificado configurado) remisión a la AEAT.
-router.post("/:id/emitir", serializarRegistro, async (req, res, next) => {
+router.post("/:id/emitir", serializarRegistro(async (req, res, next) => {
   try {
     // Reserva atómica antes de empezar: un doble clic o un reintento de la
     // cola offline solo puede entrar una vez; el segundo recibe 409 y no
@@ -426,7 +430,7 @@ router.post("/:id/emitir", serializarRegistro, async (req, res, next) => {
       {
         _id: req.params.id,
         estado: "borrador",
-        $or: [{ emisionEnCurso: null }, { emisionEnCurso: { $lt: new Date(Date.now() - 2 * 60 * 1000) } }],
+        emisionEnCurso: null,
       },
       { $set: { emisionEnCurso: new Date() } }
     );
@@ -436,12 +440,29 @@ router.post("/:id/emitir", serializarRegistro, async (req, res, next) => {
       if (existe.estado !== "borrador") {
         return res.status(409).json({ error: `La factura ya está ${existe.estado}` });
       }
-      return res.status(409).json({ error: "La factura se está emitiendo. Espera un momento." });
+      return res.status(409).json({ error: "La emisión está en curso o pendiente de revisión. Antes de reintentar, comprueba la factura y contacta con soporte." });
     }
 
+    let iniciada = false;
     try {
-    const factura = await FacturaVenta.findById(req.params.id).populate("cliente", "nombre nif");
-    if (!factura) return res.status(404).json({ error: "Factura no encontrada" });
+    const factura = await FacturaVenta.findById(req.params.id).populate("cliente", "nombre nif direccion archivado");
+    if (!factura) {
+      const error = new Error("Factura no encontrada");
+      error.status = 404;
+      throw error;
+    }
+    const protegida = proteccionFacturacionActiva();
+    if (protegida && (!factura.cliente || factura.cliente.archivado || !String(factura.cliente.nombre ?? "").trim() || !validarNIF(factura.cliente.nif))) {
+      const error = new Error("No se puede emitir la factura: selecciona un cliente activo y completa su nombre y NIF, NIE o CIF válido en la ficha.");
+      error.status = 409;
+      throw error;
+    }
+
+    const clienteFiscal = protegida ? {
+      nombre: factura.cliente.nombre,
+      nif: normalizarNIF(factura.cliente.nif),
+      direccion: factura.cliente.direccion?.toObject?.() ?? factura.cliente.direccion,
+    } : factura.cliente;
 
     // La fecha de un borrador es provisional (el día en que se creó); la
     // factura nace legalmente al validar. Si se valida otro día, la fecha de
@@ -459,15 +480,20 @@ router.post("/:id/emitir", serializarRegistro, async (req, res, next) => {
     // MVP monoinquilino: una única empresa configurada.
     const empresa = await Empresa.findById(factura.empresa) ?? (await Empresa.findOne());
     if (!empresa) {
-      return res.status(503).json({ error: "No hay empresa configurada (ver /api/configuracion)" });
+      const error = new Error("No hay empresa configurada (ver /api/configuracion)");
+      error.status = 503;
+      throw error;
     }
     const anoDoc = new Date(factura.fechaExpedicion ?? Date.now()).getFullYear();
     if (await ejercicioCerrado(anoDoc)) {
-      return res.status(409).json({ error: errorEjercicioCerrado(anoDoc) });
+      const error = new Error(errorEjercicioCerrado(anoDoc));
+      error.status = 409;
+      throw error;
     }
     // Numeración atómica con contador separado: libre de duplicados y sin
     // bloquear el documento Empresa. La serie lleva el año del documento
     // (A-2027-…), con renumeración a 1 cada 1 de enero.
+    iniciada = true;
     const { serie: nombreSerie, numero, serieNumero } = await tomarNumeroFacturaVentaAtomico(empresa, { ano: anoDoc });
     const fechaExpedicion = fechaDDMMYYYY(factura.fechaExpedicion);
     const fechaHoraGen = timestampRegistro();
@@ -497,7 +523,7 @@ router.post("/:id/emitir", serializarRegistro, async (req, res, next) => {
 
     const xmlRegistro = xmlRegistroAlta({
       empresa,
-      factura: { ...factura.toObject(), serieNumero, descripcion: factura.descripcion },
+      factura: { ...factura.toObject(), ...(protegida ? { cliente: clienteFiscal } : {}), serieNumero, descripcion: factura.descripcion },
       huella,
       fechaHoraGen,
       registroAnterior,
@@ -523,11 +549,11 @@ router.post("/:id/emitir", serializarRegistro, async (req, res, next) => {
       estadoEnvio: estadoInicial,
     });
 
+    if (protegida) factura.clienteFiscal = clienteFiscal;
     factura.serie = nombreSerie;
     factura.numero = numero;
     factura.serieNumero = serieNumero;
     factura.estado = "emitida";
-    factura.emisionEnCurso = null;
     factura.verifactu = {
       huella,
       huellaAnterior,
@@ -546,8 +572,14 @@ router.post("/:id/emitir", serializarRegistro, async (req, res, next) => {
     // Salida de stock al emitir. Si la factura viene de albaranes, el stock
     // ya se descontó al crear esos albaranes: no se mueve dos veces.
     if (!factura.origen?.albaranes?.length) {
-      await moverStock(factura.lineas, -1);
+      await moverStock(factura.lineas, -1, { estricto: true });
     }
+    const finalizada = await FacturaVenta.updateOne(
+      { _id: factura._id, estado: "emitida", emisionEnCurso: { $ne: null } },
+      { $unset: { emisionEnCurso: "" } }
+    );
+    if (finalizada.modifiedCount !== 1) throw new Error("No se pudo confirmar la finalización de la emisión");
+    factura.emisionEnCurso = undefined;
 
     // Remisión a la AEAT: se hace en segundo plano para no bloquear al
     // usuario. El registro ya está guardado; el reintento automático o manual
@@ -577,29 +609,38 @@ router.post("/:id/emitir", serializarRegistro, async (req, res, next) => {
 
     res.json(factura);
     } catch (errorEmision) {
-      // Si la emisión no llegó a terminar, la reserva se libera para que el
-      // borrador pueda emitirse de nuevo (los registros VeriFactu creados a
-      // medias quedan enlazados a la factura y no molestan: solo uno llega
-      // a existir por reserva).
-      await FacturaVenta.updateOne(
-        { _id: req.params.id, estado: "borrador" },
-        { $unset: { emisionEnCurso: "" } }
-      ).catch(() => {});
+      if (iniciada) {
+        console.error("Error durante la emisión; requiere revisión:", errorEmision);
+        return res.status(500).json({ error: "No se pudo confirmar la emisión. Antes de reintentar, revisa la factura y contacta con soporte." });
+      }
+      try {
+        await FacturaVenta.updateOne(
+          { _id: req.params.id, estado: "borrador" },
+          { $unset: { emisionEnCurso: "" } }
+        );
+      } catch (errorLiberacion) {
+        console.error("No se pudo liberar la reserva de emisión:", errorLiberacion);
+        return res.status(500).json({ error: "No se pudo liberar la emisión. Antes de reintentar, revisa la factura y contacta con soporte." });
+      }
       throw errorEmision;
     }
   } catch (err) {
     next(err);
   }
-});
+}));
 
 // Crea la factura rectificativa de una emitida: importes en negativo,
 // registro VeriFactu de alta tipo R1 y la original pasa a "rectificada".
-router.post("/:id/rectificativa", serializarRegistro, async (req, res, next) => {
+router.post("/:id/rectificativa", serializarRegistro(async (req, res, next) => {
+  let reservada = false;
   try {
-    const original = await FacturaVenta.findById(req.params.id).populate("cliente", "nombre nif");
+    const original = await FacturaVenta.findById(req.params.id).populate("cliente", "nombre nif direccion");
     if (!original) return res.status(404).json({ error: "Factura no encontrada" });
     if (original.estado !== "emitida") {
       return res.status(409).json({ error: "Solo se pueden rectificar facturas emitidas" });
+    }
+    if (original.emisionEnCurso || original.rectificacionEnCurso) {
+      return res.status(409).json({ error: "La factura tiene una operación pendiente de revisión. Contacta con soporte antes de rectificar." });
     }
     if (original.verifactu?.estadoEnvio === "historica") {
       return res.status(409).json({ error: "La factura es histórica y no se puede rectificar desde FILANEX. Corrígela según el procedimiento fiscal aplicable." });
@@ -607,9 +648,26 @@ router.post("/:id/rectificativa", serializarRegistro, async (req, res, next) => 
     if (original.rectifica) {
       return res.status(409).json({ error: "No se puede rectificar una rectificativa" });
     }
+    const protegida = proteccionFacturacionActiva();
+    const destinatario = original.clienteFiscal ?? original.cliente;
+    if (protegida && (!original.cliente || !String(destinatario?.nombre ?? "").trim() || !validarNIF(destinatario?.nif))) {
+      return res.status(409).json({ error: "No se puede emitir la rectificativa: comprueba que el cliente exista y tenga nombre y NIF, NIE o CIF válido." });
+    }
+    const clienteFiscal = protegida ? {
+      nombre: destinatario.nombre,
+      nif: normalizarNIF(destinatario.nif),
+      direccion: destinatario.direccion?.toObject?.() ?? destinatario.direccion,
+    } : original.cliente;
 
     const empresa = await Empresa.findById(original.empresa) ?? (await Empresa.findOne());
     if (!empresa) return res.status(503).json({ error: "No hay empresa configurada" });
+
+    const reserva = await FacturaVenta.updateOne(
+      { _id: original._id, estado: "emitida", emisionEnCurso: null, rectificacionEnCurso: null },
+      { $set: { rectificacionEnCurso: new Date() } }
+    );
+    if (reserva.modifiedCount !== 1) return res.status(409).json({ error: "La factura ha cambiado o tiene una operación pendiente de revisión." });
+    reservada = true;
 
     // La rectificativa se numera en el ejercicio ACTUAL (la corrección de un
     // año cerrado se registra en el año en curso, como exige la AEAT).
@@ -655,6 +713,7 @@ router.post("/:id/rectificativa", serializarRegistro, async (req, res, next) => 
       empresa,
       factura: {
         ...original.toObject(),
+        ...(protegida ? { cliente: clienteFiscal } : {}),
         lineas,
         ...totales,
         serieNumero,
@@ -679,6 +738,7 @@ router.post("/:id/rectificativa", serializarRegistro, async (req, res, next) => 
     const rectificativa = await FacturaVenta.create({
       empresa: empresa._id,
       cliente: original.cliente._id,
+      ...(protegida ? { clienteFiscal } : {}),
       lineas,
       ...totales,
       estado: "emitida",
@@ -703,7 +763,7 @@ router.post("/:id/rectificativa", serializarRegistro, async (req, res, next) => 
       },
     });
 
-    await RegistroFacturacion.create({
+    const registroRect = await RegistroFacturacion.create({
       empresa: empresa._id,
       facturaVenta: rectificativa._id,
       tipo: "alta",
@@ -719,31 +779,44 @@ router.post("/:id/rectificativa", serializarRegistro, async (req, res, next) => 
     await original.save();
 
     // Entrada de stock: la mercancía rectificada vuelve al almacén.
-    await moverStock(original.lineas, +1);
+    await moverStock(original.lineas, +1, { estricto: true });
+    const finalizada = await FacturaVenta.updateOne(
+      { _id: original._id, estado: "rectificada", rectificacionEnCurso: { $ne: null } },
+      { $unset: { rectificacionEnCurso: "" } }
+    );
+    if (finalizada.modifiedCount !== 1) throw new Error("No se pudo confirmar la finalización de la rectificación");
 
     const certRect = puedeEnviarRect ? await certificadoActual() : null;
     if (certRect) {
-      try {
-        const resp = await remitirAeat(xml, certRect);
-        const aceptado = /EstadoEnvio>Correcto</.test(resp.cuerpo);
-        const conErrores = /AceptadoConErrores/.test(resp.cuerpo);
-        rectificativa.verifactu.enviada = aceptado || conErrores;
-        rectificativa.verifactu.estadoEnvio = aceptado
-          ? "aceptado"
-          : conErrores
-            ? "aceptado_con_errores"
-            : "rechazado";
-        await rectificativa.save();
-      } catch {
-        // Queda pendiente de reintento desde Sistema → VeriFactu.
-      }
+      (async () => {
+        try {
+          const resp = await remitirAeat(xml, certRect);
+          const aceptado = /EstadoEnvio>Correcto</.test(resp.cuerpo);
+          const conErrores = /AceptadoConErrores/.test(resp.cuerpo);
+          const estado = aceptado ? "aceptado" : conErrores ? "aceptado_con_errores" : "rechazado";
+          registroRect.estadoEnvio = estado;
+          registroRect.respuestaAeat = { httpStatus: resp.httpStatus, cuerpo: resp.cuerpo.slice(0, 4000) };
+          await registroRect.save();
+          await FacturaVenta.findByIdAndUpdate(rectificativa._id, {
+            "verifactu.enviada": aceptado || conErrores,
+            "verifactu.estadoEnvio": estado,
+          });
+        } catch (error) {
+          registroRect.respuestaAeat = { error: error.message };
+          await registroRect.save().catch(() => {});
+        }
+      })();
     }
 
     res.status(201).json(rectificativa);
   } catch (err) {
+    if (reservada) {
+      console.error("Error durante la rectificación; requiere revisión:", err);
+      return res.status(500).json({ error: "No se pudo confirmar la rectificación. Antes de reintentar, revisa la factura y contacta con soporte." });
+    }
     next(err);
   }
-});
+}));
 
 // Elimina una factura en borrador (aún no tiene registro VeriFactu).
 // Una emitida NO se puede borrar: solo rectificar (POST /:id/rectificativa).
@@ -760,12 +833,23 @@ router.delete("/:id", async (req, res, next) => {
     if (await ejercicioCerrado(anoDoc)) {
       return res.status(409).json({ error: errorEjercicioCerrado(anoDoc) });
     }
-    await factura.deleteOne();
+    const eliminada = await FacturaVenta.findOneAndDelete({ _id: factura._id, estado: "borrador", emisionEnCurso: null });
+    if (!eliminada) return res.status(409).json({ error: "La factura ha cambiado o tiene una emisión pendiente de revisión." });
     // Si el borrador venía de albaranes, los deja libres para volver a facturar.
-    if (factura.origen?.albaranes?.length) {
+    if (eliminada.origen?.albaranes?.length) {
       await AlbaranVenta.updateMany(
-        { _id: { $in: factura.origen.albaranes } },
-        { estado: "pendiente", $unset: { facturaVenta: 1 } }
+        { _id: { $in: eliminada.origen.albaranes }, facturaVenta: eliminada._id },
+        { estado: "pendiente", $unset: { facturaVenta: 1, conversion: 1 } }
+      );
+    }
+    const idsPresupuestos = [...new Set([
+      eliminada.origen?.presupuesto,
+      ...(eliminada.origen?.presupuestos ?? []),
+    ].filter(Boolean).map(String))];
+    if (idsPresupuestos.length) {
+      await Presupuesto.updateMany(
+        { _id: { $in: idsPresupuestos }, facturaVenta: factura._id },
+        { estado: "aceptado", $unset: { facturaVenta: 1, conversion: 1 } }
       );
     }
     res.json({ ok: true });
@@ -825,24 +909,34 @@ router.post("/:id/cobros", async (req, res, next) => {
   try {
     const { importe, fecha, metodo, notas } = req.body;
     if (!(importe > 0)) return res.status(400).json({ error: "importe debe ser mayor que cero" });
+    const clave = req.get("X-Idem-Key") || "";
+    if (clave.length > 256) return res.status(400).json({ error: "La clave de la operación es demasiado larga" });
+    const huella = clave ? createHash("sha256").update(JSON.stringify({ importe: Number(importe), fecha: fecha || null, metodo: metodo || null, notas: notas || null })).digest("hex") : "";
     const factura = await FacturaVenta.findOneAndUpdate(
-      { _id: req.params.id, estado: "emitida" },
+      { _id: req.params.id, estado: "emitida", emisionEnCurso: null, rectificacionEnCurso: null, ...(clave ? { "operacionesCobro.clave": { $ne: clave } } : {}) },
       {
         $push: {
           cobros: {
+            _id: new Types.ObjectId(),
             importe,
             fecha: fecha ? new Date(fecha) : new Date(),
             metodo: METODOS_COBRO.has(metodo) ? metodo : "otro",
             notas,
           },
+          ...(clave ? { operacionesCobro: { clave, huella } } : {}),
         },
       },
       { new: true }
     );
     if (!factura) {
-      const existe = await FacturaVenta.findById(req.params.id).lean();
+      const existe = await FacturaVenta.findById(req.params.id);
       if (!existe) return res.status(404).json({ error: "Factura no encontrada" });
-      return res.status(409).json({ error: "Solo se cobran facturas emitidas" });
+      const operacion = clave && existe.operacionesCobro?.find((item) => item.clave === clave);
+      if (operacion) {
+        if (operacion.huella !== huella) return res.status(409).json({ error: "La clave ya pertenece a otro cobro." });
+        return res.json(conTesoreria(existe));
+      }
+      return res.status(409).json({ error: "Solo se cobran facturas emitidas sin operaciones pendientes de revisión." });
     }
     res.json(conTesoreria(factura));
   } catch (err) {

@@ -5,6 +5,7 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import Cuenta from "../models/plataforma/Cuenta.js";
 import { requiereRol } from "../middleware/auth.js";
+import { permisosValidos } from "../config/permisos.js";
 
 const router = Router();
 
@@ -69,6 +70,8 @@ router.post("/", async (req, res, next) => {
       email: correo,
       passwordHash: hashContrasena(String(password)),
       rol: rol === "admin" ? "admin" : "usuario",
+      // Un usuario nuevo empieza sin acceso a nada hasta que se le marque.
+      permisos: rol === "admin" ? undefined : permisosValidos(req.body.permisos),
       tenant: req.usuario.tid,
     });
     const { passwordHash, ...resto } = cuenta.toObject();
@@ -92,8 +95,9 @@ router.put("/:id", async (req, res, next) => {
     const duplicado = await Cuenta.findOne({ email: correo, _id: { $ne: cuenta._id } });
     if (duplicado) return res.status(409).json({ error: "Ya existe un usuario con ese email" });
 
+    if (cuenta.superadmin && !req.usuario.superadmin) return res.sendStatus(403);
     // No dejar la empresa sin administradores.
-    if (cuenta.rol === "admin" && rol === "usuario") {
+    if (cuenta.rol === "admin" && rol !== "admin") {
       const admins = await Cuenta.countDocuments({
         rol: "admin",
         _id: { $ne: cuenta._id },
@@ -106,7 +110,16 @@ router.put("/:id", async (req, res, next) => {
 
     cuenta.nombre = String(nombre).trim();
     cuenta.email = correo;
+    const eraAdmin = cuenta.rol === "admin";
     cuenta.rol = rol === "admin" ? "admin" : "usuario";
+    if (cuenta.rol === "admin") {
+      cuenta.permisos = undefined;
+    } else if (Array.isArray(req.body.permisos)) {
+      cuenta.permisos = permisosValidos(req.body.permisos);
+    } else if (eraAdmin) {
+      // Al pasar de administrador a usuario no se hereda el acceso total.
+      cuenta.permisos = [];
+    }
     if (password) cuenta.passwordHash = hashContrasena(String(password));
     await cuenta.save();
 
@@ -122,6 +135,7 @@ router.delete("/:id", async (req, res, next) => {
   try {
     const cuenta = await Cuenta.findOne({ _id: req.params.id, ...delTenant(req) });
     if (!cuenta) return res.status(404).json({ error: "Usuario no encontrado" });
+    if (cuenta.superadmin && !req.usuario.superadmin) return res.sendStatus(403);
     if (cuenta.rol === "admin") {
       const admins = await Cuenta.countDocuments({
         rol: "admin",

@@ -1,5 +1,5 @@
 import CabeceraPagina from "../../components/CabeceraPagina.jsx";
-import { Seccion, Sub, Paso, Nota, K } from "./comun.jsx";
+import { Seccion, Paso, Nota, K } from "./comun.jsx";
 
 export default function AyudaGeneralPage() {
   return (
@@ -51,6 +51,13 @@ export default function AyudaGeneralPage() {
           </Paso>
         </Seccion>
 
+        <Seccion titulo="Identidad de clientes, coincidencias y archivo">
+          <Paso n={1}>Busca primero por número de ficha, NIF, teléfono o matrícula. En Ventas → Clientes, si escribes un número de ficha exacto, solo verás las fichas con ese código. Los selectores muestran el número para distinguir fichas con el mismo nombre. Un nombre o un teléfono compartido no demuestran que dos fichas sean la misma persona.</Paso>
+          <Paso n={2}>Un NIF ya registrado impide crear otra ficha. Ante nombres coincidentes o parecidos con teléfono común, revisa las fichas propuestas: selecciona la correcta o justifica expresamente que se trata de otra persona. La justificación sola no permite repetir una identidad: hacen falta NIF válidos diferentes en ambas fichas o teléfonos contrastados, presentes en ambas y sin coincidencias. Si faltan esos datos, completa la ficha existente antes de continuar. Las excepciones también conservan una protección única ante altas simultáneas. No se fusiona nada automáticamente y el formulario permanece abierto si hay un conflicto.</Paso>
+          <Paso n={3}>Para crear una ficha de cliente necesitas el nombre y un NIF válido o un teléfono de contacto. Las altas rápidas con teléfono pero sin NIF son provisionales; SIN NIF y PENDIENTE no son identificadores fiscales. Termina el alta con Crear y seleccionar antes de guardar el documento.</Paso>
+          <Paso n={4}>Archivar no elimina la ficha ni sus vehículos o documentos. Usa Incluir archivados en Clientes o Vehículos para consultarlos; una ficha archivada no se ofrece como destino de operaciones nuevas. Si hay duplicados antiguos con actuaciones repartidas, solicita su revisión: no borres fichas ni documentos para reunirlos.</Paso>
+        </Seccion>
+
         <Seccion titulo="Compras">
           <Paso n={1}>
             <K>Compras → Facturas</K> admite alta manual, por OCR (sube el PDF/foto y la IA lee proveedor, líneas e importes, incluida la divisa si no es en euros) o <b>«Del correo»</b>: conecta el buzón de email de la empresa y trae las facturas que llegan por ahí.
@@ -59,8 +66,16 @@ export default function AyudaGeneralPage() {
             Si una factura de compra ya existe (mismo proveedor y número), el programa avisa para no darla de alta duplicada.
           </Paso>
           <Paso n={3}>
-            <K>Compras → Gastos</K> registra tickets y recibos sueltos, también leíbles por IA.
+            <K>Compras → Gastos</K> registra tickets y recibos sueltos. Si el NIF leído identifica una sola ficha de proveedor, se vincula el gasto y se muestra el nombre registrado. El nombre del ticket se conserva en la revisión. Sin una coincidencia única, revisa el NIF: no se vincula por nombre.
           </Paso>
+        </Seccion>
+
+        <Seccion titulo="Carpintería: trabajos a medida">
+          <Paso n={1}>En <K>Carpintería → Trabajos</K>, crea un trabajo y selecciona su cliente. Registra la descripción, la dirección, las fechas y el estado. Cambiar el estado no envía avisos al cliente.</Paso>
+          <Paso n={2}>Añade las piezas con sus medidas, unidad y cantidad. Registra materiales y herrajes, y marca lo pendiente de pedir. Añadir materiales a la ficha no modifica el stock ni crea pedidos.</Paso>
+          <Paso n={3}>Introduce cantidades y costes unitarios previstos y reales, sin IVA, para materiales, mano de obra y otros costes. Los totales muestran solo los costes conocidos y avisan de las líneas incompletas; confirma que están completos únicamente cuando hayas introducido todos.</Paso>
+          <Paso n={4}>Guarda antes de adjuntar fotos o PDF y antes de imprimir la hoja de fabricación y montaje. Si un trabajo ya no está activo, archívalo para conservar sus datos y documentos; puedes consultarlo marcando <K>Ver archivados</K>.</Paso>
+          <Nota titulo="Si falla la conexión">Conserva la ficha abierta. Si se interrumpió una creación, comprueba primero si el trabajo ya se guardó antes de repetirla.</Nota>
         </Seccion>
 
         <Seccion titulo="Artículos">

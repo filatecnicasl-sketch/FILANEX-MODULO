@@ -1,6 +1,8 @@
 import { Schema } from "mongoose";
 import { modeloTenant } from "./tenant.js";
 import { normalizarMatricula } from "../services/validacion.js";
+import { protegerRelacionesTaller } from "../services/integridadTaller.js";
+import { impedirBorradoFisico } from "../services/referenciasEntidad.js";
 
 const vehiculoSchema = new Schema(
   {
@@ -27,6 +29,14 @@ const vehiculoSchema = new Schema(
     renting: String,
     cliente: { type: Schema.Types.ObjectId, ref: "Cliente" },
     clienteNombre: String, // desnormalizado para listados rápidos
+    titularidades: [{
+      anterior: { type: Schema.Types.ObjectId, ref: "Cliente" },
+      nuevo: { type: Schema.Types.ObjectId, ref: "Cliente" },
+      motivo: String,
+      tipo: { type: String, enum: ["correccion", "cambio_titular"] },
+      fecha: Date,
+      usuario: String,
+    }],
     notas: String,
     // Notas internas del vehículo (no salen en impresos): avisos del coche,
     // incidencias con el cliente, particularidades de la reparación… Cada
@@ -63,5 +73,8 @@ const vehiculoSchema = new Schema(
 );
 
 vehiculoSchema.index({ matricula: 1 }, { unique: true });
+
+protegerRelacionesTaller(vehiculoSchema, "vehiculo");
+impedirBorradoFisico(vehiculoSchema);
 
 export default modeloTenant("Vehiculo", vehiculoSchema);

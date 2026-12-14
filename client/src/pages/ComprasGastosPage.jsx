@@ -257,8 +257,8 @@ export default function ComprasGastosPage() {
           gasto={form.gasto}
           avisos={form.avisos}
           categorias={categorias}
-          onGuardado={() => {
-            setForm(null);
+          onGuardado={(resultado) => {
+            setForm(resultado.avisos?.length ? { gasto: resultado, avisos: resultado.avisos } : null);
             cargar();
           }}
           onCerrar={() => setForm(null)}
@@ -327,7 +327,7 @@ function FormGasto({ gasto, avisos = [], categorias, onGuardado, onCerrar }) {
       });
       const respuesta = await r.json();
       if (!r.ok) throw new Error(respuesta.error || "Error al guardar");
-      onGuardado();
+      onGuardado(respuesta);
     } catch (e2) {
       setError(e2.message);
     } finally {
@@ -357,6 +357,9 @@ function FormGasto({ gasto, avisos = [], categorias, onGuardado, onCerrar }) {
             <div className="col-span-2 md:col-span-1">
               <label className="text-sm text-slate-400 block mb-1">Comercio *</label>
               <input value={datos.comercio} onChange={cambiar("comercio")} className="input w-full" autoFocus />
+              {gasto?.ocr?.datosExtraidos?.comercio && gasto.ocr.datosExtraidos.comercio !== datos.comercio && (
+                <p className="mt-1 text-xs text-slate-400">Leído en el ticket: {gasto.ocr.datosExtraidos.comercio}</p>
+              )}
             </div>
             <div>
               <label className="text-sm text-slate-400 block mb-1">NIF del comercio</label>

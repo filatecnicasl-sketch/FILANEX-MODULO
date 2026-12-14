@@ -1,8 +1,11 @@
-﻿import { Router } from "express";
+﻿import { validarRelacionTaller } from "../services/integridadTaller.js";
+import { archivarEntidad, referenciasEntidad } from "../services/referenciasEntidad.js";
+import { randomUUID } from "node:crypto";
+import { Router } from "express";
 import mongoose from "mongoose";
 import multer from "multer";
 import Vehiculo from "../models/Vehiculo.js";
-import OrdenTrabajo, { ESTADOS_OT } from "../models/OrdenTrabajo.js";
+import OrdenTrabajo, { ESTADOS_OT, MEDIOS_PAGO_FRANQUICIA } from "../models/OrdenTrabajo.js";
 import Cita, { ESTADOS_CITA } from "../models/Cita.js";
 import PrestamoCortesia from "../models/PrestamoCortesia.js";
 import Valoracion, { ESTADOS_VALORACION } from "../models/Valoracion.js";
@@ -12,6 +15,7 @@ import ConceptoTaller from "../models/ConceptoTaller.js";
 import Cliente from "../models/Cliente.js";
 import Empresa from "../models/Empresa.js";
 import FacturaVenta from "../models/FacturaVenta.js";
+import { permiteArea } from "../config/permisos.js";
 import AlbaranVenta from "../models/AlbaranVenta.js";
 import Presupuesto from "../models/Presupuesto.js";
 import { calcularTotales } from "../services/totales.js";
@@ -28,12 +32,62 @@ import {
 import aseguradoras from "./aseguradoras.js";
 import { contextoTrasSubida } from "../middleware/empresa.js";
 import { uploadMemoria, borrarSubida } from "../middleware/upload.js";
-import { guardarArchivo, urlPublica } from "../services/storage.js";
+import { borrarArchivo, guardarArchivo, leerArchivo, urlPublica } from "../services/storage.js";
 import { slugActual } from "../models/tenant.js";
 import { sincronizarWhatsAppCita } from "../services/whatsapp.js";
 import { escaparRegex } from "../utils/regex.js";
 
 const router = Router();
+
+const nombreContactoVehiculoValido = (valor) => valor === null || (typeof valor === "string" && valor.trim().length <= 160);
+
+async function valoracionUnivocaParaOrden(matricula, numeroSiniestro, aseguradora) {
+  const siniestro = typeof numeroSiniestro === "string" ? numeroSiniestro.trim() : "";
+  if (!siniestro) return null;
+  const candidatas = await Valoracion.find({
+    matricula,
+    numeroSiniestro: siniestro,
+    orden: null,
+    archivado: { $ne: true },
+    ...(aseguradora ? { aseguradora } : {}),
+  }).limit(2);
+  return candidatas.length === 1 ? candidatas[0] : null;
+}
+
+router.use(async (req, res, next) => {
+  try {
+    if (!['POST', 'PUT'].includes(req.method)) return next();
+    const edicion = req.path.match(/^\/(citas|ordenes)\/([a-f0-9]{24})$/i);
+    if (!edicion && !['/recepcion', '/citas', '/ordenes'].includes(req.path)) return next();
+    const Modelo = edicion?.[1] === 'citas' ? Cita : OrdenTrabajo;
+    const anterior = edicion ? await Modelo.findById(edicion[2]).lean() : null;
+    if (edicion && !anterior) return res.status(404).json({ error: 'Documento no encontrado' });
+    const datos = { ...anterior, ...req.body, ...(req.body.clienteId ? { cliente: req.body.clienteId } : {}) };
+    if (anterior && req.body.matricula !== undefined && normalizarMatricula(req.body.matricula) !== normalizarMatricula(anterior.matricula) && req.body.vehiculo === undefined) datos.vehiculo = null;
+    if (anterior && req.body.vehiculo !== undefined && String(req.body.vehiculo) !== String(anterior.vehiculo) && req.body.matricula === undefined) delete datos.matricula;
+    const esCita = req.path === '/citas' || edicion?.[1] === 'citas';
+    if (esCita && req.body.nif !== undefined) {
+      const nif = normalizarNIF(req.body.nif);
+      if (nif && !validarNIF(nif)) return res.status(400).json({ error: 'El CIF/NIF de la cita no es válido. Puedes dejarlo en blanco.' });
+      req.body.nif = nif || null;
+    }
+    if (req.path === '/recepcion' && req.body.citaId) {
+      const citaOrigen = await Cita.findOne({ _id: req.body.citaId, ambito: "taller" }).select("cliente matricula").lean();
+      if (!citaOrigen) return res.status(404).json({ error: "Cita no encontrada" });
+      if (citaOrigen.matricula && normalizarMatricula(citaOrigen.matricula) !== normalizarMatricula(datos.matricula)) return res.status(409).json({ error: "La matrícula no coincide con la de la cita." });
+      if (datos.cliente && String(citaOrigen.cliente ?? "") !== String(datos.cliente)) return res.status(409).json({ error: "La ficha no está confirmada en la cita. Corrige primero la cita." });
+      datos.cliente ??= citaOrigen.cliente;
+      if (!datos.cliente && await Vehiculo.exists({ matricula: normalizarMatricula(datos.matricula), cliente: { $ne: null } })) return res.status(409).json({ error: "Confirma primero en la cita qué ficha corresponde al vehículo." });
+    }
+    const relacion = await validarRelacionTaller(datos, { anterior, tipo: esCita ? "cita" : "actuacion" });
+    Object.assign(req.body, relacion);
+    if (req.path === '/recepcion' && relacion.cliente) req.body.clienteId = String(relacion.cliente);
+    next();
+  } catch (error) {
+    if ([400, 409].includes(error.status)) return res.status(error.status).json({ error: error.message, codigo: error.codigo, candidatos: error.candidatos });
+    next(error);
+  }
+});
 
 const subidaFotos = uploadMemoria;
 const subidaPdf = multer({
@@ -126,7 +180,7 @@ router.delete("/conceptos/:id", async (req, res, next) => {
 // ---------- Vehículos ----------
 router.get("/vehiculos", async (req, res, next) => {
   try {
-    const filtro = {};
+    const filtro = req.query.archivados === "1" || req.query.cliente ? {} : { archivado: { $ne: true } };
     if (req.query.cliente) filtro.cliente = req.query.cliente;
     const lista = await Vehiculo.find(filtro).sort({ matricula: 1 }).limit(500);
     res.json(lista);
@@ -174,7 +228,7 @@ router.get("/vehiculos/:id/documentos", async (req, res, next) => {
     ]).filter(Boolean);
 
     // Albaranes vinculados a esas órdenes
-    const albaranes = await AlbaranVenta.find({
+    const albaranes = permiteArea(req.usuario, "ventas") ? await AlbaranVenta.find({
       $or: [
         { ordenTrabajo: { $in: ordenIds } },
         { "origen.ordenTrabajo": { $in: ordenIds } },
@@ -185,10 +239,10 @@ router.get("/vehiculos/:id/documentos", async (req, res, next) => {
     })
       .populate("cliente", "nombre")
       .sort({ createdAt: -1 })
-      .lean();
+      .lean() : [];
 
     // Facturas vinculadas a esas órdenes
-    const facturas = await FacturaVenta.find({
+    const facturas = permiteArea(req.usuario, "ventas") ? await FacturaVenta.find({
       $or: [
         { "origen.ordenTrabajo": { $in: ordenIds } },
         { "origen.presupuesto": { $in: idsPresupuestosOrden } },
@@ -199,7 +253,7 @@ router.get("/vehiculos/:id/documentos", async (req, res, next) => {
     })
       .populate("cliente", "nombre")
       .sort({ createdAt: -1 })
-      .lean();
+      .lean() : [];
 
     const idsPresupuestos = [
       ...idsPresupuestosOrden,
@@ -212,7 +266,7 @@ router.get("/vehiculos/:id/documentos", async (req, res, next) => {
         ...(f.origen?.presupuestos ?? []),
       ]),
     ].filter(Boolean);
-    const presupuestos = await Presupuesto.find({
+    const presupuestos = permiteArea(req.usuario, "ventas") ? await Presupuesto.find({
       $or: [
         { _id: { $in: idsPresupuestos } },
         { cliente: clienteId, "lineas.descripcion": { $regex: matriculaEscapada, $options: "i" } },
@@ -220,7 +274,7 @@ router.get("/vehiculos/:id/documentos", async (req, res, next) => {
     })
       .populate("cliente", "nombre")
       .sort({ createdAt: -1 })
-      .lean();
+      .lean() : [];
 
     // Citas de esta matrícula
     const citas = await Cita.find({ matricula })
@@ -266,7 +320,13 @@ router.post("/vehiculos", async (req, res, next) => {
     if (!matricula) return res.status(400).json({ error: "La matrícula es obligatoria" });
     const existente = await Vehiculo.findOne({ matricula: normalizarMatricula(matricula) });
     if (existente) return res.status(409).json({ error: "Ya existe un vehículo con esa matrícula" });
-    const vehiculo = await Vehiculo.create(req.body);
+    const datos = { ...req.body, matricula: normalizarMatricula(matricula) };
+    if (datos.cliente) {
+      const cliente = await Cliente.findById(datos.cliente).lean();
+      if (!cliente) return res.status(400).json({ error: "El cliente seleccionado no existe. Selecciona su ficha actual." });
+      datos.clienteNombre = cliente.nombre;
+    }
+    const vehiculo = await Vehiculo.create(datos);
     res.status(201).json(vehiculo);
   } catch (err) {
     next(err);
@@ -276,10 +336,16 @@ router.post("/vehiculos", async (req, res, next) => {
 router.put("/vehiculos/:id", async (req, res, next) => {
   try {
     const { matricula, marca, modelo, bastidor, color, combustible, anio, km, tipo, cliente, clienteNombre, notas, fechaLlegada, fechaEntrega, renting } = req.body;
+    let nombreCliente = clienteNombre;
+    if (cliente) {
+      const ficha = await Cliente.findById(cliente).lean();
+      if (!ficha) return res.status(400).json({ error: "El cliente seleccionado no existe. Selecciona su ficha actual." });
+      nombreCliente = ficha.nombre;
+    }
     const vehiculo = await Vehiculo.findByIdAndUpdate(
       req.params.id,
-      { matricula: normalizarMatricula(matricula), marca, modelo, bastidor, color, combustible, anio, km, tipo, cliente, clienteNombre, notas, fechaLlegada, fechaEntrega, renting },
-      { new: true, omitUndefined: true }
+      { matricula: matricula === undefined ? undefined : normalizarMatricula(matricula), marca, modelo, bastidor, color, combustible, anio, km, tipo, cliente, clienteNombre: nombreCliente, notas, fechaLlegada, fechaEntrega, renting },
+      { new: true, omitUndefined: true, runValidators: true }
     );
     if (!vehiculo) return res.status(404).json({ error: "Vehículo no encontrado" });
     res.json(vehiculo);
@@ -346,23 +412,35 @@ router.delete("/vehiculos/:id/notas-internas/:notaId", async (req, res, next) =>
   }
 });
 
+router.post("/vehiculos/:id/cambio-titular", async (req, res, next) => {
+  try {
+    const motivo = String(req.body.motivo ?? "").trim();
+    const tipo = req.body.tipo;
+    if (motivo.length < 10 || !["correccion", "cambio_titular"].includes(tipo)) return res.status(400).json({ error: "Indica si es una corrección o un cambio de titular y explica el motivo (mínimo 10 caracteres)." });
+    const anterior = await Vehiculo.findById(req.params.id).lean();
+    if (!anterior) return res.status(404).json({ error: "Vehículo no encontrado" });
+    if (anterior.archivado) return res.status(409).json({ error: "El vehículo está archivado." });
+    if (String(anterior.cliente ?? "") !== String(req.body.clienteAnterior ?? "")) return res.status(409).json({ error: "El titular ha cambiado desde que abriste la ficha. Vuelve a cargarla." });
+    const cliente = await Cliente.findOne({ _id: req.body.cliente, archivado: { $ne: true } });
+    if (!cliente) return res.status(400).json({ error: "Elige una ficha de cliente activa de esta empresa." });
+    if (String(anterior.cliente ?? "") === String(cliente._id)) return res.status(400).json({ error: "La ficha seleccionada ya es el titular actual." });
+    const vehiculo = await Vehiculo.findOneAndUpdate(
+      { _id: anterior._id, cliente: anterior.cliente ?? null, archivado: { $ne: true }, __v: anterior.__v },
+      { $set: { cliente: cliente._id, clienteNombre: cliente.nombre }, $inc: { __v: 1 }, $push: { titularidades: { anterior: anterior.cliente ?? null, nuevo: cliente._id, tipo, motivo: motivo.slice(0, 2000), fecha: new Date(), usuario: String(req.usuario?.sub ?? "") } } },
+      { new: true, runValidators: true, cambioTitularExplicito: true }
+    );
+    if (!vehiculo) return res.status(409).json({ error: "La ficha ha cambiado durante la operación. Recarga y revisa el titular antes de reintentar." });
+    res.json({ ...vehiculo.toObject(), aviso: "Vínculo actualizado. No se han cambiado los clientes de las citas, órdenes ni documentos históricos." });
+  } catch (error) { next(error); }
+});
+
 router.delete("/vehiculos/:id", async (req, res, next) => {
   try {
-    const enUso = await OrdenTrabajo.countDocuments({ vehiculo: req.params.id });
-    if (enUso > 0) {
-      return res.status(409).json({ error: `No se puede borrar: tiene ${enUso} orden(es) de trabajo` });
-    }
-    // Un vehículo de cortesía con préstamos registrados tampoco se borra:
-    // el historial de la flota quedaría colgando de un vehículo inexistente.
-    const conPrestamos = await PrestamoCortesia.countDocuments({ vehiculo: req.params.id });
-    if (conPrestamos > 0) {
-      return res.status(409).json({
-        error: `No se puede borrar: tiene ${conPrestamos} préstamo(s) de cortesía registrados`,
-      });
-    }
-    const vehiculo = await Vehiculo.findByIdAndDelete(req.params.id);
+    const activos = await PrestamoCortesia.countDocuments({ vehiculo: req.params.id, estado: "activo" });
+    if (activos) return res.status(409).json({ error: "No se puede archivar un vehículo con un préstamo activo. Registra primero su devolución." });
+    const vehiculo = await archivarEntidad(Vehiculo, { _id: req.params.id }, req.body?.motivo || "Archivo solicitado desde el listado de vehículos");
     if (!vehiculo) return res.status(404).json({ error: "Vehículo no encontrado" });
-    res.json({ ok: true });
+    res.json({ ok: true, archivado: true, referencias: await referenciasEntidad("Vehiculo", vehiculo._id) });
   } catch (err) {
     next(err);
   }
@@ -385,7 +463,7 @@ router.get("/presupuestos-abiertos", async (req, res, next) => {
 
 router.get("/ordenes", async (req, res, next) => {
   try {
-    const filtro = {};
+    const filtro = req.query.matricula || req.query.archivadas === "1" ? {} : { archivado: { $ne: true } };
     if (req.query.abiertas === "1") filtro.estado = { $in: ["recepcion", "en_curso"] };
     if (req.query.matricula) filtro.matricula = normalizarMatricula(req.query.matricula);
     // Tablero limpio (propuesta 15/10): con ?tablero=1, las órdenes ENTREGADAS
@@ -427,15 +505,8 @@ router.post("/ordenes", async (req, res, next) => {
       ptos.push(presupuesto);
     }
 
-    // Valoraciones del vehículo sin orden todavía: si el alta manual no trae
-    // líneas ni compañía, la orden las hereda de la valoración más reciente
-    // (igual que la recepción desde la cita) y quedan enlazadas.
     const mat = normalizarMatricula(matricula);
-    const valoracionesPendientes = await Valoracion.find({
-      matricula: mat,
-      orden: null,
-    }).sort({ createdAt: -1 });
-    const valReciente = valoracionesPendientes[0];
+    const valReciente = await valoracionUnivocaParaOrden(mat, req.body.numeroSiniestro, req.body.aseguradora);
 
     const lineasBody = Array.isArray(req.body.lineas) ? req.body.lineas.filter((l) => l.descripcion) : [];
     const orden = await crearOrden({
@@ -458,15 +529,72 @@ router.post("/ordenes", async (req, res, next) => {
     await Promise.all(ptos.map(marcarPresupuestoAceptado));
 
     // Enlazar las valoraciones con la orden recién creada.
-    for (const v of valoracionesPendientes) {
-      v.orden = orden._id;
-      v.numeroOrden = orden.numero;
-      await v.save();
+    if (valReciente) {
+      valReciente.orden = orden._id;
+      valReciente.numeroOrden = orden.numero;
+      await valReciente.save();
     }
 
-    res.status(201).json(orden);
+    const sincronizado = await sincronizarHistorialVehiculo(orden);
+    res.status(201).json({ ...orden.toObject(), ...(!sincronizado ? { aviso: "La orden está guardada, pero no se pudo actualizar la copia del historial. Vuelve a guardar para reintentarlo." } : {}) });
   } catch (err) {
     next(err);
+  }
+});
+
+const camposRegistroRecepcion = { nombre: 160, documento: 40, domicilio: 300, telefono: 80 };
+
+router.use("/ordenes/:id/registro-recepcion", (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  if (req.usuario?.rol !== "admin" && !req.usuario?.superadmin) {
+    return res.status(403).json({ error: "El registro de recepción está reservado al administrador." });
+  }
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) return res.sendStatus(404);
+  next();
+});
+
+router.get("/ordenes/:id/registro-recepcion", async (req, res, next) => {
+  try {
+    const orden = await OrdenTrabajo.findById(req.params.id).select("+registroRecepcion").lean();
+    if (!orden) return res.sendStatus(404);
+    res.json({ registro: orden.registroRecepcion ?? null, nombreAnotado: orden.personaRecepcion ?? "" });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.put("/ordenes/:id/registro-recepcion", async (req, res, next) => {
+  try {
+    const { revision } = req.body ?? {};
+    if (revision !== null && typeof revision !== "string") return res.sendStatus(400);
+    const valores = {};
+    for (const [campo, maximo] of Object.entries(camposRegistroRecepcion)) {
+      const valor = req.body[campo];
+      if (typeof valor !== "string" || valor.trim().length > maximo) {
+        return res.status(400).json({ error: `Revisa el campo ${campo} (máximo ${maximo} caracteres).` });
+      }
+      valores[campo] = valor.trim();
+    }
+    if (!valores.nombre && Object.values(valores).some(Boolean)) {
+      return res.status(400).json({ error: "Indica el nombre de la persona a la que pertenecen los datos." });
+    }
+    const orden = await OrdenTrabajo.findById(req.params.id).select("+registroRecepcion").lean();
+    if (!orden) return res.sendStatus(404);
+    const registro = orden.registroRecepcion;
+    const conflicto = () => res.status(409).json({ error: "Otra persona actualizó el registro. Vuelve a abrirlo antes de guardar." });
+    if ((registro?.revision ?? null) !== revision) return conflicto();
+    const campos = Object.keys(valores).filter((campo) => valores[campo] !== (registro?.[campo] ?? ""));
+    if (!campos.length) return res.json({ registro: registro ?? null });
+    const cambios = Object.fromEntries(Object.entries({ ...valores, revision: randomUUID() })
+      .map(([campo, valor]) => [`registroRecepcion.${campo}`, valor]));
+    const actualizada = await OrdenTrabajo.findOneAndUpdate({ _id: orden._id, "registroRecepcion.revision": revision }, {
+      $set: cambios,
+      $push: { "registroRecepcion.cambios": { fecha: new Date(), usuario: req.usuario.nombre, cuenta: req.usuario.sub, campos } },
+    }, { new: true, runValidators: true }).select("+registroRecepcion").lean();
+    if (!actualizada) return conflicto();
+    res.json({ registro: actualizada.registroRecepcion });
+  } catch (error) {
+    next(error);
   }
 });
 
@@ -477,8 +605,60 @@ router.put("/ordenes/:id", async (req, res, next) => {
       return res.status(400).json({ error: `Estado no válido. Válidos: ${ESTADOS_OT.join(", ")}` });
     }
     const cambios = { estado, trabajos, motivo, km, clienteNombre, telefono, fechaEntregaPrevista };
-    const actual = estado !== undefined ? await OrdenTrabajo.findById(req.params.id).select("estado").lean() : null;
-    if (estado !== undefined && actual && actual.estado !== estado) {
+    const actual = await OrdenTrabajo.findById(req.params.id).lean();
+    if (!actual) return res.status(404).json({ error: "Orden no encontrada" });
+    const filtro = { _id: actual._id };
+    const contactosEditados = ["personaRecepcion", "personaRecogida"].filter((campo) => req.body[campo] !== undefined);
+    for (const campo of contactosEditados) {
+      const valor = req.body[campo];
+      if (!nombreContactoVehiculoValido(valor)) return res.status(400).json({ error: "El nombre del contacto debe tener como máximo 160 caracteres." });
+      if (campo === "personaRecogida" && (estado ?? actual.estado) !== "entregado") {
+        return res.status(400).json({ error: "La persona que recoge el vehículo se registra al entregarlo." });
+      }
+      const anterior = req.body[`${campo}Anterior`];
+      if (anterior !== undefined && (anterior || null) !== (actual[campo] || null)) {
+        return res.status(409).json({ error: "Otra persona ha actualizado este contacto. Vuelve a abrir la orden antes de guardar." });
+      }
+      filtro[campo] = actual[campo] ?? null;
+      cambios[campo] = valor?.trim() || null;
+    }
+    if (contactosEditados.includes("personaRecogida")) filtro.estado = actual.estado;
+    const { medioPagoFranquicia } = req.body;
+    const importeFranquicia = req.body.franquicia === undefined
+      ? actual.franquicia
+      : Math.max(0, Number(req.body.franquicia) || 0);
+    if (medioPagoFranquicia !== undefined) {
+      if (medioPagoFranquicia !== null && !MEDIOS_PAGO_FRANQUICIA.includes(medioPagoFranquicia)) {
+        return res.status(400).json({ error: "Medio de pago de la franquicia no válido" });
+      }
+      if (medioPagoFranquicia !== null && (!(importeFranquicia > 0) || (estado ?? actual.estado) !== "entregado")) {
+        return res.status(400).json({ error: "Solo se puede registrar el medio de pago al entregar una orden con franquicia" });
+      }
+      cambios.medioPagoFranquicia = medioPagoFranquicia;
+    }
+    if (req.body.franquicia !== undefined) {
+      cambios.franquicia = importeFranquicia;
+      if (!importeFranquicia) cambios.medioPagoFranquicia = null;
+    }
+    if (req.body.vehiculo !== undefined || req.body.matricula !== undefined) {
+      const vehiculo = req.body.vehiculo
+        ? mongoose.isObjectIdOrHexString(req.body.vehiculo) && await Vehiculo.findById(req.body.vehiculo).select("matricula archivado").lean()
+        : await Vehiculo.findOne({ matricula: normalizarMatricula(req.body.matricula) }).select("matricula archivado").lean();
+      if (!vehiculo) return res.status(400).json({ error: "El vehículo seleccionado no existe. Elige uno de la lista." });
+      if (String(vehiculo._id) !== String(actual.vehiculo) || vehiculo.matricula !== actual.matricula) {
+        if (actual.factura) return res.status(409).json({ error: "No se puede cambiar el vehículo de una orden con factura vinculada." });
+        if (vehiculo.archivado) return res.status(409).json({ error: "No se puede trasladar la orden a un vehículo archivado." });
+        Object.assign(filtro, { factura: null, vehiculo: actual.vehiculo ?? null, matricula: actual.matricula });
+        cambios.vehiculo = vehiculo._id;
+        cambios.matricula = vehiculo.matricula;
+      }
+    }
+    if (req.body.cliente) {
+      const cliente = await Cliente.findById(req.body.cliente).lean();
+      if (!cliente) return res.status(400).json({ error: "El cliente seleccionado ya no existe. Selecciona su ficha actual." });
+      cambios.clienteNombre = cliente.nombre;
+    }
+    if (estado !== undefined && actual.estado !== estado) {
       cambios.estadoActualizadoEn = new Date();
     }
     if (req.body.notasInternas !== undefined) cambios.notasInternas = req.body.notasInternas || null;
@@ -528,9 +708,6 @@ router.put("/ordenes/:id", async (req, res, next) => {
     if (req.body.numeroSiniestro !== undefined) {
       cambios.numeroSiniestro = req.body.numeroSiniestro?.trim() || null;
     }
-    if (req.body.franquicia !== undefined) {
-      cambios.franquicia = Math.max(0, Number(req.body.franquicia) || 0);
-    }
     if (req.body.facturarA !== undefined) {
       if (!["cliente", "aseguradora"].includes(req.body.facturarA)) {
         return res.status(400).json({ error: "facturarA debe ser cliente o aseguradora" });
@@ -562,9 +739,12 @@ router.put("/ordenes/:id", async (req, res, next) => {
         ...(typeof e.notas === "string" ? { notas: e.notas.slice(0, 2000) } : {}),
       };
     }
-    const orden = await OrdenTrabajo.findByIdAndUpdate(req.params.id, cambios, { new: true, omitUndefined: true });
+    const orden = await OrdenTrabajo.findOneAndUpdate(filtro, cambios, { new: true, omitUndefined: true, runValidators: true });
+    if (!orden && contactosEditados.length) return res.status(409).json({ error: "La orden ha cambiado. Vuelve a abrirla antes de guardar el contacto." });
+    if (!orden && cambios.vehiculo) return res.status(409).json({ error: "La orden ha cambiado mientras la editabas. Vuelve a abrirla antes de cambiar el vehículo." });
     if (!orden) return res.status(404).json({ error: "Orden no encontrada" });
-    res.json(orden);
+    const sincronizado = await sincronizarHistorialVehiculo(orden, actual.vehiculo);
+    res.json({ ...orden.toObject(), ...(!sincronizado ? { aviso: "La orden está guardada, pero no se pudo actualizar la copia del historial. Vuelve a guardar para reintentarlo." } : {}) });
   } catch (err) {
     next(err);
   }
@@ -645,26 +825,7 @@ router.post("/ordenes/:id/facturar", async (req, res, next) => {
 
       // Ficha de cliente de la compañía: se reutiliza o se crea la 1ª vez.
       clienteId = aseguradora.cliente;
-      if (!clienteId) {
-        const datosCliente = {
-          nombre: aseguradora.nombre,
-          nif: aseguradora.nif,
-          telefono: aseguradora.telefono,
-          email: aseguradora.email,
-          calle: aseguradora.calle,
-          ciudad: aseguradora.ciudad,
-          cp: aseguradora.cp,
-        };
-        const filtro = aseguradora.nif ? { nif: aseguradora.nif } : { nombre: aseguradora.nombre };
-        const cliente = await Cliente.findOneAndUpdate(
-          filtro,
-          { $setOnInsert: datosCliente },
-          { new: true, upsert: true }
-        );
-        clienteId = cliente._id;
-        aseguradora.cliente = clienteId;
-        await aseguradora.save();
-      }
+      if (!clienteId) return res.status(409).json({ error: "Selecciona la ficha de cliente de la aseguradora antes de facturar. No se crean ni enlazan fichas por nombre." });
 
       // Descuentos negociados: el global manda; si no, por tipo de línea.
       lineas = lineas.map((l) => {
@@ -701,19 +862,9 @@ router.post("/ordenes/:id/facturar", async (req, res, next) => {
       }
     }
 
-    // Cliente: el vinculado o alta mínima por nombre (misma filosofía que el OCR).
-    if (!clienteId) {
-      const nombre = orden.clienteNombre?.trim();
-      if (!nombre) {
-        return res.status(400).json({ error: "La orden no tiene cliente: asígnale uno antes de facturar" });
-      }
-      const cliente = await Cliente.findOneAndUpdate(
-        { nombre },
-        { nombre },
-        { new: true, upsert: true, setDefaultsOnInsert: true }
-      );
-      clienteId = cliente._id;
-      orden.cliente = clienteId;
+    const destinatario = clienteId && await Cliente.findOne({ _id: clienteId, archivado: { $ne: true } }).select("nif").lean();
+    if (!destinatario || !validarNIF(destinatario.nif)) {
+      return res.status(409).json({ error: "Para facturar esta orden, selecciona una ficha activa del destinatario con NIF válido." });
     }
 
     const empresa = await Empresa.findOne();
@@ -778,29 +929,8 @@ router.delete("/ordenes/:id", async (req, res, next) => {
   try {
     const orden = await OrdenTrabajo.findById(req.params.id);
     if (!orden) return res.status(404).json({ error: "Orden no encontrada" });
-    // Cualquier orden se puede borrar, también las facturadas: la factura NO
-    // se toca (es un documento legal registrado en VeriFactu) y guarda su
-    // propia copia de los datos del taller, así que se reimprime igual. La
-    // app avisa de esto antes de confirmar el borrado.
-    // Limpieza: fotos de recepción/entrega y firma guardadas en el storage.
-    const rutas = [
-      ...(orden.recepcionDigital?.fotos ?? []),
-      orden.recepcionDigital?.firma?.imagen,
-      ...(orden.entrega?.fotos ?? []),
-      orden.valoracionPdf?.ruta,
-    ].filter(Boolean);
-    for (const ruta of rutas) {
-      await borrarSubida(ruta).catch(() => {});
-    }
-    // Quitar la entrada del historial del vehículo que apuntaba a esta orden.
-    if (orden.vehiculo) {
-      await Vehiculo.updateOne(
-        { _id: orden.vehiculo },
-        { $pull: { historial: { orden: orden._id } } }
-      ).catch(() => {});
-    }
-    await orden.deleteOne();
-    res.json({ ok: true, teniaFactura: Boolean(orden.factura) });
+    await archivarEntidad(OrdenTrabajo, { _id: orden._id }, req.body?.motivo || "Archivo solicitado desde el listado de órdenes");
+    res.json({ ok: true, archivado: true, teniaFactura: Boolean(orden.factura) });
   } catch (err) {
     next(err);
   }
@@ -810,29 +940,35 @@ router.delete("/ordenes/:id", async (req, res, next) => {
 
 // Vuelca la recepción de la OT en el historial del vehículo: una entrada por
 // orden con sus fotos del estado, que se actualiza al subir o quitar fotos.
-async function sincronizarHistorialVehiculo(orden) {
-  if (!orden.vehiculo) return;
+async function sincronizarHistorialVehiculo(orden, vehiculoAnterior) {
+  if (!orden.vehiculo) return true;
   try {
     const entrada = {
       fecha: orden.fechaEntrada ?? orden.createdAt ?? new Date(),
       numeroOrden: orden.numero,
       orden: orden._id,
-      motivo: orden.motivo || undefined,
-      km: orden.km ?? undefined,
+      motivo: orden.motivo ?? "",
+      km: orden.km ?? null,
       fotos: orden.recepcionDigital?.fotos ?? [],
     };
-    const vehiculo = await Vehiculo.findById(orden.vehiculo);
-    if (!vehiculo) return;
-    const historial = vehiculo.historial ?? [];
-    const i = historial.findIndex((h) => String(h.orden) === String(orden._id));
-    if (i >= 0) {
-      const previa = historial[i].toObject?.() ?? historial[i];
-      historial[i] = { ...previa, ...entrada };
-    } else historial.push(entrada);
-    vehiculo.historial = historial;
-    await vehiculo.save();
-  } catch {
-    // El historial es un añadido: nunca debe romper la recepción.
+    const actualizado = await Vehiculo.updateOne(
+      { _id: orden.vehiculo, "historial.orden": orden._id },
+      { $set: Object.fromEntries(Object.entries(entrada).map(([clave, valor]) => [`historial.$.${clave}`, valor])) }
+    );
+    if (!actualizado.matchedCount) {
+      const insertado = await Vehiculo.updateOne(
+        { _id: orden.vehiculo, "historial.orden": { $ne: orden._id } },
+        { $push: { historial: entrada } }
+      );
+      if (!insertado.matchedCount && !(await Vehiculo.exists({ _id: orden.vehiculo, "historial.orden": orden._id }))) return false;
+    }
+    if (vehiculoAnterior && String(vehiculoAnterior) !== String(orden.vehiculo)) {
+      await Vehiculo.updateOne({ _id: vehiculoAnterior }, { $pull: { historial: { orden: orden._id } } });
+    }
+    return true;
+  } catch (err) {
+    console.error("No se pudo sincronizar el historial de la orden", String(orden._id), err.message);
+    return false;
   }
 }
 
@@ -966,8 +1102,11 @@ router.delete("/ordenes/:id/entrega/fotos", async (req, res, next) => {
  */
 router.post("/recepcion", async (req, res, next) => {
   try {
-    const { matricula, marca, modelo, km, clienteId, nombreCliente, telefono, trabajos, motivo, presupuestoId, reasignarCliente, citaId } = req.body;
+    const { matricula, marca, modelo, km, clienteId, nombreCliente, telefono, trabajos, motivo, presupuestoId, reasignarCliente, citaId, personaRecepcion } = req.body;
     if (!matricula) return res.status(400).json({ error: "La matrícula es obligatoria" });
+    if (personaRecepcion !== undefined && !nombreContactoVehiculoValido(personaRecepcion)) {
+      return res.status(400).json({ error: "El nombre del contacto debe tener como máximo 160 caracteres." });
+    }
 
     // Si la recepción nace de una cita, la orden hereda de ella la
     // compañía, el siniestro y la franquicia (salvo que la valoración
@@ -975,6 +1114,7 @@ router.post("/recepcion", async (req, res, next) => {
     let citaOrigen = null;
     if (citaId) {
       citaOrigen = await Cita.findOne({ _id: citaId, ambito: "taller" }).lean();
+      if (!citaOrigen) return res.status(404).json({ error: "Cita no encontrada" });
     }
 
     let nombreFinal = nombreCliente || undefined;
@@ -999,7 +1139,9 @@ router.post("/recepcion", async (req, res, next) => {
     // Si se pide reasignar un vehículo existente a otro cliente, lo aplicamos
     // antes de seguir; si no, conservamos el cliente anterior.
     let vehiculo;
-    if (existente && reasignarCliente && clienteId && String(existente.cliente) !== String(clienteId)) {
+    if (existente && citaId) {
+      vehiculo = await Vehiculo.findByIdAndUpdate(existente._id, { marca, modelo, km }, { new: true, omitUndefined: true });
+    } else if (existente && reasignarCliente && clienteId && String(existente.cliente) !== String(clienteId)) {
       vehiculo = await Vehiculo.findByIdAndUpdate(
         existente._id,
         { marca, modelo, km, cliente: clienteId, clienteNombre: nombreFinal },
@@ -1013,13 +1155,7 @@ router.post("/recepcion", async (req, res, next) => {
       );
     }
 
-    // Valoraciones del vehículo sin orden todavía: se traspasan a la OT que
-    // se crea (quedan enlazadas) y la orden hereda aseguradora y siniestro.
-    const valoracionesPendientes = await Valoracion.find({
-      matricula: mat,
-      orden: null,
-    }).sort({ createdAt: -1 });
-    const valReciente = valoracionesPendientes[0];
+    const valReciente = await valoracionUnivocaParaOrden(mat, citaOrigen?.numeroSiniestro, citaOrigen?.aseguradora);
 
     const orden = await crearOrden({
       matricula: mat,
@@ -1030,6 +1166,15 @@ router.post("/recepcion", async (req, res, next) => {
       trabajos,
       motivo,
       km,
+      citaRecepcion: citaOrigen ? {
+        cita: citaOrigen._id,
+        nombre: citaOrigen.clienteNombre || nombreFinal,
+        fecha: citaOrigen.fecha,
+        hora: citaOrigen.hora,
+      } : undefined,
+      personaRecepcion: personaRecepcion === undefined
+        ? citaOrigen?.clienteNombre?.trim().slice(0, 160)
+        : personaRecepcion?.trim() || null,
       aseguradora: valReciente?.aseguradora ?? citaOrigen?.aseguradora ?? undefined,
       numeroSiniestro: valReciente?.numeroSiniestro ?? citaOrigen?.numeroSiniestro ?? undefined,
       facturarA: (valReciente?.aseguradora || citaOrigen?.aseguradora) ? "aseguradora" : undefined,
@@ -1043,10 +1188,10 @@ router.post("/recepcion", async (req, res, next) => {
 
     // Enlazar las valoraciones con la orden recién creada (igual que al
     // crear la orden desde la propia valoración).
-    for (const v of valoracionesPendientes) {
-      v.orden = orden._id;
-      v.numeroOrden = orden.numero;
-      await v.save();
+    if (valReciente) {
+      valReciente.orden = orden._id;
+      valReciente.numeroOrden = orden.numero;
+      await valReciente.save();
     }
 
     await sincronizarHistorialVehiculo(orden);
@@ -1324,9 +1469,34 @@ router.get("/planning", async (req, res, next) => {
 });
 
 // ---------- Citas (agenda) ----------
+router.get("/citas/contactos-previos", async (req, res, next) => {
+  try {
+    const matricula = typeof req.query.matricula === "string" ? normalizarMatricula(req.query.matricula) : "";
+    if (!/^[A-Z0-9]{6,12}$/.test(matricula)) return res.status(400).json({ error: "Introduce una matrícula completa" });
+    const citas = await Cita.find({ ambito: "taller", matricula, cliente: null, estado: { $ne: "cancelada" }, clienteNombre: /\S/ })
+      .select("clienteNombre telefono").sort({ createdAt: -1, _id: -1 }).limit(50).lean();
+    const contactos = new Map();
+    for (const cita of citas) {
+      const nombre = cita.clienteNombre.trim();
+      const telefono = (cita.telefono || "").trim();
+      const clave = nombre.normalize("NFD").replace(/\p{M}/gu, "").toUpperCase().replace(/\s+/g, " ");
+      const opciones = contactos.get(clave) ?? new Map();
+      const numero = telefono.replace(/\D/g, "");
+      if (!opciones.has(numero)) opciones.set(numero, { _id: cita._id, nombre, telefono });
+      contactos.set(clave, opciones);
+    }
+    res.json([...contactos.values()].flatMap((opciones) => {
+      if (opciones.size > 1) opciones.delete("");
+      return [...opciones.values()];
+    }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get("/citas", async (req, res, next) => {
   try {
-    const filtro = { ambito: "taller" };
+    const filtro = { ambito: "taller", ...(req.query.archivadas === "1" || req.query.matricula ? {} : { archivado: { $ne: true } }) };
     const desde = req.query.desde ? diaLocal(req.query.desde) : null;
     const hasta = req.query.hasta ? diaLocal(req.query.hasta) : null;
     if (desde || hasta) {
@@ -1454,6 +1624,7 @@ router.post("/citas", async (req, res, next) => {
       duracion: req.body.duracion || 60,
       cliente: req.body.cliente || undefined,
       clienteNombre: req.body.clienteNombre || undefined,
+      nif: req.body.nif || undefined,
       telefono: req.body.telefono || undefined,
       whatsappAutorizado: req.body.whatsappAutorizado === true,
       whatsappAutorizadoAt: req.body.whatsappAutorizado === true ? new Date() : undefined,
@@ -1504,6 +1675,8 @@ router.put("/citas/:id", async (req, res, next) => {
       cambios.entregaPrevista = req.body.entregaPrevista ? new Date(req.body.entregaPrevista) : null;
     }
     if (req.body.cliente !== undefined) cambios.cliente = req.body.cliente || null;
+    if (req.body.nif !== undefined) cambios.nif = req.body.nif;
+    else if (cambios.cliente !== undefined && String(cambios.cliente ?? "") !== String(anterior.cliente ?? "")) cambios.nif = null;
     if (req.body.aseguradora !== undefined || req.body.aseguradoraNombre !== undefined) {
       if (req.body.aseguradora) {
         cambios.aseguradora = req.body.aseguradora;
@@ -1574,13 +1747,13 @@ router.put("/citas/:id", async (req, res, next) => {
 
 router.delete("/citas/:id", async (req, res, next) => {
   try {
-    const cita = await Cita.findOneAndDelete({ _id: req.params.id, ambito: "taller" });
+    const cita = await archivarEntidad(Cita, { _id: req.params.id, ambito: "taller" }, req.body?.motivo || "Cita archivada desde la agenda");
     if (!cita) return res.status(404).json({ error: "Cita no encontrada" });
     const cancelada = cita.toObject();
     cancelada.estado = "cancelada";
     await sincronizarWhatsAppCita({ ambito: "taller", documento: cancelada, anterior: cita, usuario: req.usuario })
       .catch((error) => console.error("WhatsApp cita taller:", error.message));
-    res.json({ ok: true });
+    res.json({ ok: true, archivado: true });
   } catch (err) {
     next(err);
   }
@@ -1649,15 +1822,18 @@ router.delete("/citas/:id/adjuntos", async (req, res, next) => {
 // ---------- Vehículos de cortesía (préstamos) ----------
 router.get("/cortesia", async (req, res, next) => {
   try {
-    const lista = await PrestamoCortesia.find()
+    const lista = await PrestamoCortesia.find(req.query.archivados === "1" ? {} : { archivado: { $ne: true } })
       .populate("vehiculo", "marca modelo")
       .populate("orden", "matricula vehiculo cliente clienteNombre telefono")
+      .populate("cita", "cliente")
       .sort({ estado: 1, fechaPrevista: 1 })
       .limit(300)
       .lean();
     const hoy = diaLocal();
     res.json(lista.map((p) => ({
       ...p,
+      cliente: p.cliente ?? p.orden?.cliente ?? p.cita?.cliente ?? null,
+      identidadSinConfirmar: !(p.cliente ?? p.orden?.cliente ?? p.cita?.cliente),
       vencido: p.estado === "activo" && new Date(p.fechaPrevista) < hoy,
     })));
   } catch (err) {
@@ -1697,7 +1873,13 @@ router.post("/cortesia", async (req, res, next) => {
           : undefined)
       ?? undefined;
 
+    const citaOrigen = req.body.citaId ? await Cita.findById(req.body.citaId).lean() : null;
+    if ((req.body.ordenId && !orden) || (req.body.citaId && !citaOrigen)) return res.status(400).json({ error: "La orden o cita seleccionada no existe en esta empresa." });
+    const clienteId = req.body.cliente ?? orden?.cliente ?? citaOrigen?.cliente;
+    if ((orden?.cliente && clienteId && String(orden.cliente) !== String(clienteId)) || (citaOrigen?.cliente && clienteId && String(citaOrigen.cliente) !== String(clienteId))) return res.status(409).json({ error: "La ficha de cliente no coincide con la orden o cita de origen. Revisa los vínculos antes de guardar el préstamo." });
+    if (clienteId && !(await Cliente.exists({ _id: clienteId, archivado: { $ne: true } }))) return res.status(400).json({ error: "El cliente no existe o está archivado en esta empresa." });
     const prestamo = await PrestamoCortesia.create({
+      cliente: clienteId || undefined,
       vehiculo: vehiculoId,
       matricula: vehiculo.matricula,
       clienteNombre,
@@ -1748,6 +1930,60 @@ router.post("/cortesia", async (req, res, next) => {
   }
 });
 
+const fechaValidaCortesia = (valor) => {
+  if (typeof valor !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(valor)) return null;
+  const fecha = new Date(valor);
+  return Number.isFinite(fecha.getTime()) && fecha.toISOString() === valor ? fecha : null;
+};
+
+const rutaContratoFirmado = (prestamo, id) => `contratos-cortesia/${slugActual()}/${prestamo}/${id}.pdf`;
+
+router.get("/cortesia/:id/contrato-firmado", async (req, res, next) => {
+  try {
+    const prestamo = await PrestamoCortesia.findById(req.params.id).select("contratoFirmado").lean();
+    if (!prestamo?.contratoFirmado?.id) return res.status(404).json({ error: "No hay un contrato firmado adjunto" });
+    const pdf = await leerArchivo(rutaContratoFirmado(prestamo._id, prestamo.contratoFirmado.id));
+    res.set("Cache-Control", "private, no-store");
+    res.attachment("contrato-cortesia-firmado.pdf").send(pdf);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/cortesia/:id/contrato-firmado", [subidaPdf.single("archivo"), contextoTrasSubida], async (req, res, next) => {
+  try {
+    const archivo = req.file;
+    if (!archivo || archivo.mimetype !== "application/pdf" || archivo.buffer.subarray(0, 5).toString() !== "%PDF-" || !archivo.buffer.subarray(-1024).includes(Buffer.from("%%EOF"))) {
+      return res.status(400).json({ error: "Selecciona un archivo PDF válido" });
+    }
+    const prestamo = await PrestamoCortesia.findById(req.params.id).select("contratoFirmado").lean();
+    if (!prestamo) return res.status(404).json({ error: "Préstamo no encontrado" });
+    if (prestamo.contratoFirmado?.id) return res.status(409).json({ error: "El préstamo ya tiene un contrato firmado" });
+    const contratoFirmado = { id: randomUUID(), nombre: archivo.originalname.slice(0, 180), fecha: new Date() };
+    const ruta = rutaContratoFirmado(prestamo._id, contratoFirmado.id);
+    await guardarArchivo(ruta, archivo.buffer, "application/pdf");
+    let actualizado;
+    try {
+      actualizado = await PrestamoCortesia.findOneAndUpdate(
+        { _id: prestamo._id, "contratoFirmado.id": { $exists: false } },
+        { $set: { contratoFirmado } },
+        { new: true, timestamps: false },
+      );
+    } catch (error) {
+      await borrarArchivo(ruta).catch(() => {});
+      throw error;
+    }
+    if (!actualizado) {
+      await borrarArchivo(ruta);
+      return res.status(409).json({ error: "El préstamo cambió mientras adjuntabas el PDF. Recarga antes de reintentar." });
+    }
+    res.status(201).json(contratoFirmado);
+  } catch (error) {
+    if (error.code === "LIMIT_FILE_SIZE") return res.status(413).json({ error: "El PDF no puede superar 15 MB" });
+    next(error);
+  }
+});
+
 router.put("/cortesia/:id", async (req, res, next) => {
   try {
     const {
@@ -1788,13 +2024,34 @@ router.put("/cortesia/:id", async (req, res, next) => {
     if (transferenciaSeguro !== undefined) cambios.transferenciaSeguro = Boolean(transferenciaSeguro);
     if (rescatePorDia !== undefined) cambios.rescatePorDia = rescatePorDia === "" ? null : Number(rescatePorDia);
     if (participacionForfaitDiaria !== undefined) cambios.participacionForfaitDiaria = participacionForfaitDiaria === "" ? null : Number(participacionForfaitDiaria);
-    if (fechaPrevista) {
-      const prevista = diaLocal(fechaPrevista);
-      if (!prevista) return res.status(400).json({ error: "Fecha prevista no válida" });
-      cambios.fechaPrevista = prevista;
+    const actual = await PrestamoCortesia.findById(req.params.id).lean();
+    if (!actual) return res.status(404).json({ error: "Préstamo no encontrado" });
+    const { fechaSalida, fechaDevolucion, versionFechas } = req.body;
+    if (fechaSalida !== undefined || fechaPrevista !== undefined || fechaDevolucion !== undefined) {
+      if (versionFechas !== undefined && versionFechas !== actual.updatedAt?.toISOString()) {
+        return res.status(409).json({ error: "El préstamo ha cambiado. Cierra y vuelve a abrir antes de corregir las fechas." });
+      }
+      if (fechaSalida !== undefined) cambios.fechaSalida = fechaValidaCortesia(fechaSalida);
+      if (fechaPrevista !== undefined) {
+        cambios.fechaPrevista = typeof fechaPrevista === "string" && /^\d{4}-\d{2}-\d{2}$/.test(fechaPrevista) && fechaValidaCortesia(fechaPrevista + "T00:00:00.000Z")
+          ? diaLocal(fechaPrevista) : null;
+      }
+      if (fechaDevolucion !== undefined) {
+        if (actual.estado !== "devuelto") return res.status(400).json({ error: "Registra la devolución antes de corregir su fecha real" });
+        cambios.fechaDevolucion = fechaValidaCortesia(fechaDevolucion);
+      }
+      if (["fechaSalida", "fechaPrevista", "fechaDevolucion"].some(campo => cambios[campo] === null)) {
+        return res.status(400).json({ error: "Indica fechas válidas" });
+      }
+      const salida = cambios.fechaSalida ?? actual.fechaSalida;
+      const prevista = cambios.fechaPrevista ?? actual.fechaPrevista;
+      const devolucion = cambios.fechaDevolucion ?? actual.fechaDevolucion;
+      if ((prevista && salida && new Date(prevista).setHours(0, 0, 0, 0) < new Date(salida).setHours(0, 0, 0, 0)) || (devolucion && devolucion < salida)) {
+        return res.status(400).json({ error: "La devolución no puede ser anterior a la salida" });
+      }
     }
-    const prestamo = await PrestamoCortesia.findByIdAndUpdate(req.params.id, cambios, { new: true, omitUndefined: true });
-    if (!prestamo) return res.status(404).json({ error: "Préstamo no encontrado" });
+    const prestamo = await PrestamoCortesia.findOneAndUpdate({ _id: actual._id, updatedAt: actual.updatedAt }, cambios, { new: true, runValidators: true });
+    if (!prestamo) return res.status(409).json({ error: "El préstamo ha cambiado. Cierra y vuelve a abrir antes de guardar." });
     res.json(prestamo);
   } catch (err) {
     next(err);
@@ -1825,9 +2082,12 @@ router.post("/cortesia/:id/devolver", async (req, res, next) => {
 
 router.delete("/cortesia/:id", async (req, res, next) => {
   try {
-    const prestamo = await PrestamoCortesia.findByIdAndDelete(req.params.id);
-    if (!prestamo) return res.status(404).json({ error: "Préstamo no encontrado" });
-    res.json({ ok: true });
+    const actual = await PrestamoCortesia.findById(req.params.id).lean();
+    if (!actual) return res.status(404).json({ error: "Préstamo no encontrado" });
+    if (actual.estado === "activo") return res.status(409).json({ error: "Registra la devolución antes de archivar el préstamo. Se conserva el contrato y su histórico." });
+    const prestamo = await archivarEntidad(PrestamoCortesia, { _id: actual._id, estado: "devuelto" }, "Archivo solicitado desde el listado de cortesías");
+    if (!prestamo) return res.status(409).json({ error: "El préstamo ha cambiado. Recarga antes de archivarlo." });
+    res.json({ ok: true, archivado: true });
   } catch (err) {
     next(err);
   }
@@ -1868,7 +2128,7 @@ router.get("/panel", async (req, res, next) => {
 // ---------- Valoraciones / peritajes ----------
 router.get("/valoraciones", async (req, res, next) => {
   try {
-    const filtro = {};
+    const filtro = req.query.archivadas === "1" || req.query.matricula ? {} : { archivado: { $ne: true } };
     if (req.query.matricula) filtro.matricula = normalizarMatricula(req.query.matricula);
     const lista = await Valoracion.find(filtro)
       .populate("aseguradora", "nombre")
@@ -2170,9 +2430,9 @@ router.post("/valoraciones/:id/crear-orden", async (req, res, next) => {
 
 router.delete("/valoraciones/:id", async (req, res, next) => {
   try {
-    const valoracion = await Valoracion.findByIdAndDelete(req.params.id);
+    const valoracion = await archivarEntidad(Valoracion, { _id: req.params.id }, req.body?.motivo || "Archivo solicitado desde el listado de valoraciones");
     if (!valoracion) return res.status(404).json({ error: "Valoración no encontrada" });
-    res.json({ ok: true });
+    res.json({ ok: true, archivado: true, mensaje: "Valoración archivada; se conservan su historial y la orden vinculada" });
   } catch (err) {
     next(err);
   }
@@ -2284,6 +2544,8 @@ async function crearOrden(datos) {
     cliente: datos.cliente,
     clienteNombre: datos.clienteNombre,
     telefono: datos.telefono,
+    citaRecepcion: datos.citaRecepcion,
+    personaRecepcion: datos.personaRecepcion,
     trabajos: Array.isArray(datos.trabajos) ? datos.trabajos : [],
     motivo: datos.motivo,
     notasInternas: datos.notasInternas,

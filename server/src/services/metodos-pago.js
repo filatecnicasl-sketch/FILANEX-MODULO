@@ -26,3 +26,16 @@ export function metodoPagoDefecto(empresa) {
   const catalogo = catalogoMetodosPago(empresa);
   return (catalogo.find((m) => m.defecto) ?? catalogo[0]).nombre;
 }
+
+export function vencimientosMetodoPago(empresa, nombre, total, fecha = new Date()) {
+  const metodo = buscarMetodoPago(empresa, nombre);
+  if (!metodo?.plazos?.length) return { vencimiento: fecha, plazos: [] };
+  const numeroPlazos = metodo.plazos.length;
+  const parte = Math.floor((total / numeroPlazos) * 100) / 100;
+  const ultimo = Math.round((total - (numeroPlazos - 1) * parte) * 100) / 100;
+  const plazos = metodo.plazos.map((dias, indice) => ({
+    fecha: new Date(fecha.getTime() + dias * 24 * 60 * 60 * 1000),
+    importe: indice < numeroPlazos - 1 ? parte : ultimo,
+  }));
+  return { vencimiento: plazos[numeroPlazos - 1].fecha, plazos };
+}

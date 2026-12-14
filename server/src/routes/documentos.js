@@ -5,7 +5,7 @@ import fs from "fs";
 import Formato from "../models/Formato.js";
 import { datosParaPdf } from "../services/documentoPdfData.js";
 import { prepararCuentaFactura } from "../services/cuentaFactura.js";
-import { formatoToHtml, expandirLineasEnCeldas, resolverPlantillaParaImpresion, pageDimensions } from "../services/formatoToHtml.js";
+import { formatoToHtml, claveColumna, expandirLineasEnCeldas, resolverPlantillaParaImpresion, pageDimensions } from "../services/formatoToHtml.js";
 import { renderPdf } from "../services/pdfRenderer.js";
 import { generarPdfFactura } from "../services/factura-pdf.js";
 import { elementosSelloPagada } from "../services/selloPagada.js";
@@ -23,6 +23,20 @@ const NOMBRE_FICHERO = {
   "parte-taller": "parte-taller",
   "parte-sat": "parte-sat",
 };
+
+function completarTrabajosDelParte(tipo, plantilla, formData) {
+  if (tipo !== "parte-taller") return;
+  const elementos = plantilla.elements ?? [];
+  const muestraMotivo = elementos.some(el => el.fieldKey === "trabajos.motivo" || /\{\{\s*trabajos\.motivo\s*\}\}/.test(el.text ?? ""));
+  const muestraConceptos = elementos.some(el => el.type === "table" && el.columns?.some((col, indice) => claveColumna(col, indice) === "concepto"));
+  if (!muestraMotivo || muestraConceptos) return;
+
+  const motivo = formData["trabajos.motivo"] || "";
+  const anotados = new Set(motivo.split(/\r?\n/).map(texto => texto.trim()));
+  const trabajos = (formData.lineas ?? []).flatMap(linea => String(linea.concepto ?? "").split(/\r?\n/))
+    .map(texto => texto.trim()).filter(texto => texto && !anotados.has(texto));
+  formData["trabajos.motivo"] = [motivo, ...trabajos].filter(Boolean).join("\n");
+}
 
 async function plantillaPorTipo(tipo, formatoId) {
   // Formato elegido explícitamente (p. ej. el menú de imprimir ofrece varios
@@ -150,6 +164,7 @@ router.get("/:tipo/:id/pdf", async (req, res, next) => {
     if (!plantilla) return res.status(404).json({ error: "No hay plantilla de impresión para este documento" });
 
     const { formData, logoUrl, firma, qrContenido } = await datosParaPdf(tipo, id);
+    completarTrabajosDelParte(tipo, plantilla, formData);
     const plantillaFactura = tipo === "factura-venta" ? prepararCuentaFactura(plantilla, formData) : plantilla;
     const plantillaConFirma = asegurarElementoFirma(plantillaFactura, firma);
     const signatures = signaturesParaPlantilla(plantillaConFirma, firma);
@@ -191,10 +206,11 @@ router.get("/:tipo/:id/formato", async (req, res, next) => {
     if (!plantilla) return res.status(404).json({ error: "No hay plantilla de impresión para este documento" });
 
     const { formData, logoUrl, firma, qrContenido } = await datosParaPdf(tipo, id);
+    completarTrabajosDelParte(tipo, plantilla, formData);
     const plantillaFactura = tipo === "factura-venta" ? prepararCuentaFactura(plantilla, formData) : plantilla;
     const plantillaConFirma = asegurarElementoFirma(plantillaFactura, firma);
     const datos = expandirLineasEnCeldas(plantillaConFirma, formData);
-    delete datos.lineas;
+    if (tipo !== "parte-taller") delete datos.lineas;
 
     const qr = qrContenido
       ? await QRCode.toDataURL(qrContenido, { errorCorrectionLevel: "M", width: 300, margin: 0 })

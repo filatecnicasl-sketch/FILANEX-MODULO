@@ -114,6 +114,7 @@ router.post("/:id/pasar-a-factura", async (req, res, next) => {
       estado: "pendiente_revision",
       origen: "manual",
       albaranes: [albaran._id],
+      trabajoCarpinteria: albaran.trabajoCarpinteria,
     });
 
     albaran.estado = "facturado";
@@ -190,6 +191,7 @@ router.delete("/:id", async (req, res, next) => {
     if (albaran.estado === "facturado") {
       return res.status(409).json({ error: "El albarán ya está facturado: no se puede borrar" });
     }
+    if (albaran.trabajoCarpinteria) return res.status(409).json({ error: "El albarán está vinculado a un trabajo de carpintería. Desvincúlalo primero desde ese trabajo." });
     await albaran.deleteOne();
     // La mercancía del albarán borrado sale del almacén.
     await moverStock(albaran.lineas, -1);

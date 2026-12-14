@@ -4,14 +4,14 @@ import './index.css'
 import App from './App.jsx'
 import AvisoConexion from './components/AvisoConexion.jsx'
 import AvisosAgenda from './components/AvisosCitas.jsx'
-import { instalarFetchConSesion } from './lib/sesion.js'
+import { demoEnergia, instalarFetchConSesion } from './lib/sesion.js'
 import { arrancarCola } from './lib/colaOffline.js'
 
 // Todas las llamadas /api llevan el token de sesión (y un 401 devuelve al login).
 instalarFetchConSesion()
 
 // Lo que se guardó sin conexión se sube en cuanto vuelve la red.
-arrancarCola()
+if (!demoEnergia) arrancarCola()
 
 // Si algo se rompe en pantalla, que no quede una página negra: se muestra el
 // error y un botón para recargar.
@@ -54,8 +54,8 @@ createRoot(document.getElementById('root')).render(
   <StrictMode>
     <CortaErrores>
       <App />
-      <AvisoConexion />
-      <AvisosAgenda />
+      {!demoEnergia && <AvisoConexion />}
+      {!demoEnergia && <AvisosAgenda />}
     </CortaErrores>
   </StrictMode>,
 )

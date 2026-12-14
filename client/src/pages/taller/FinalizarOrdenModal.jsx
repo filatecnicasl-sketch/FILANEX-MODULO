@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { euros } from "../../components/ui.jsx";
 import TextareaAuto from "../../components/TextareaAuto.jsx";
 import { useCierreProtegido } from "../../lib/cierreProtegido.js";
 import { urlApiConSesion } from "../../lib/sesion.js";
@@ -10,6 +11,14 @@ const MEDIOS = [
   { clave: "email", nombre: "Email" },
   { clave: "en_persona", nombre: "En persona" },
 ];
+
+const MEDIOS_PAGO_FRANQUICIA = {
+  efectivo: "Efectivo",
+  tarjeta: "Tarjeta",
+  transferencia: "Transferencia",
+  bizum: "Bizum",
+  otro: "Otro",
+};
 
 function fechaLocalInput(d = new Date()) {
   const p = (n) => String(n).padStart(2, "0");
@@ -26,6 +35,8 @@ export default function FinalizarOrdenModal({ orden, destino, onCerrar, onFinali
   // la entrega sin tocar el estado.
   const transicion = destino && destino !== orden.estado ? destino : null;
   const esEntrega = (transicion ?? orden.estado) === "entregado";
+  const muestraFranquicia = esEntrega && Number(orden.franquicia) > 0;
+  const [medioPagoFranquicia, setMedioPagoFranquicia] = useState(orden.medioPagoFranquicia ?? "");
   // La hora del momento manda: al picar "finalizado" queda la hora de la
   // finalización y al picar "entregar", la de la entrega (propuesta Montiel
   // 16/10). La guardada solo se muestra al corregir a posteriori (campanita).
@@ -36,6 +47,7 @@ export default function FinalizarOrdenModal({ orden, destino, onCerrar, onFinali
     return fechaLocalInput();
   });
   const [fotos, setFotos] = useState(orden.entrega?.fotos ?? []);
+  const [personaRecogida, setPersonaRecogida] = useState(orden.personaRecogida ?? "");
   const [notas, setNotas] = useState(orden.entrega?.notas ?? "");
   const [clienteAvisado, setClienteAvisado] = useState(!!orden.entrega?.clienteAvisado);
   const [avisoMedio, setAvisoMedio] = useState(orden.entrega?.avisoMedio ?? "telefono");
@@ -92,6 +104,12 @@ export default function FinalizarOrdenModal({ orden, destino, onCerrar, onFinali
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...(transicion ? { estado: transicion } : {}),
+          ...(esEntrega && personaRecogida.trim() !== (orden.personaRecogida ?? "")
+            ? { personaRecogida: personaRecogida.trim() || null, personaRecogidaAnterior: orden.personaRecogida ?? null }
+            : {}),
+          ...(muestraFranquicia && medioPagoFranquicia !== (orden.medioPagoFranquicia ?? "")
+            ? { medioPagoFranquicia: medioPagoFranquicia || null }
+            : {}),
           entrega: {
             fecha: esEntrega ? conservaFinalizacion : elegida,
             fechaEntrega: esEntrega ? elegida : conservaEntrega,
@@ -147,6 +165,15 @@ export default function FinalizarOrdenModal({ orden, destino, onCerrar, onFinali
           </div>
         </div>
 
+        {esEntrega && (
+          <label className="block text-sm">
+            Persona que recoge el vehículo
+            <input className="input w-full mt-1" value={personaRecogida} maxLength={160} autoComplete="off"
+              onChange={(event) => setPersonaRecogida(event.target.value)} />
+            <span className="block mt-1 text-xs text-slate-500">No cambia el cliente de la orden ni los datos de facturación.</span>
+          </label>
+        )}
+
         <div>
           <label className="text-xs text-slate-400 block mb-1">Fotos del vehículo terminado</label>
           <div className="flex flex-wrap gap-2">
@@ -187,6 +214,21 @@ export default function FinalizarOrdenModal({ orden, destino, onCerrar, onFinali
             Quedará visible en la orden y en el historial del vehículo aunque ya esté entregado.
           </p>
         </div>
+
+        {muestraFranquicia && (
+          <label className="block rounded-xl border border-slate-700 p-3">
+            <span className="block text-sm font-semibold text-slate-200 mb-1">
+              Medio de pago de la franquicia ({euros(orden.franquicia)})
+            </span>
+            <select className="input" value={medioPagoFranquicia} onChange={(event) => setMedioPagoFranquicia(event.target.value)}>
+              <option value="">Sin registrar</option>
+              {Object.entries(MEDIOS_PAGO_FRANQUICIA).map(([clave, nombre]) => (
+                <option key={clave} value={clave}>{nombre}</option>
+              ))}
+            </select>
+            <span className="mt-1 block text-xs text-slate-400">Este dato no genera un cobro ni modifica la factura.</span>
+          </label>
+        )}
 
         <div className="rounded-xl border border-slate-700 p-3">
           <label className="flex items-center gap-2 text-sm font-semibold text-slate-200 cursor-pointer">

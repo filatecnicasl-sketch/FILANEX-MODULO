@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { euros } from "./ui.jsx";
 import TextareaAuto from "./TextareaAuto.jsx";
 import { enterComoTab } from "../utils/enter-tab.js";
@@ -48,7 +48,13 @@ export const lineaVacia = () => ({
 // `conDescuento` (compras) añade la columna de % de descuento por línea;
 // el importe de la línea y los totales salen ya netos.
 export default function EditorLineas({ lineas, setLineas, precio = "venta", conTipo = false, conGrupo = false, gruposSugeridos = [], conDescuento = false, divisa = "EUR", tipoCambio = 1 }) {
-  const [articulos, setArticulos] = useState([]);
+  const [resultados, setResultados] = useState(null);
+  const [pagina, setPagina] = useState(1);
+  const [reintento, setReintento] = useState(0);
+  const [activo, setActivo] = useState(-1);
+  const [codigosElegidos, setCodigosElegidos] = useState({});
+  const idCatalogo = useId();
+  const listaRef = useRef(null);
   const [conceptos, setConceptos] = useState([]);
   const [sugerenciasEn, setSugerenciasEn] = useState(null); // índice de línea con el desplegable abierto
   const [creando, setCreando] = useState(null); // { indice, descripcion, precio, iva }
@@ -56,11 +62,36 @@ export default function EditorLineas({ lineas, setLineas, precio = "venta", conT
   const [detalleAbierto, setDetalleAbierto] = useState(null); // índice de línea con el textarea de detalle abierto
   const contenedorRef = useRef(null);
 
+  const consulta = sugerenciasEn === null ? null : lineas[sugerenciasEn]?.descripcion?.trim() ?? "";
+  const claveConsulta = consulta === null ? null : JSON.stringify([sugerenciasEn, consulta, pagina, reintento]);
+  const resultado = claveConsulta !== null && resultados?.clave === claveConsulta ? resultados : null;
+  const articulos = resultado?.articulos ?? [];
+
   useEffect(() => {
-    fetch("/api/articulos")
-      .then((r) => r.json())
-      .then((lista) => setArticulos(Array.isArray(lista) ? lista : []))
-      .catch(() => setArticulos([]));
+    if (claveConsulta === null) return;
+    const control = new AbortController();
+    const parametros = new URLSearchParams({ q: consulta, pagina });
+    const espera = setTimeout(async () => {
+      try {
+        const respuesta = await fetch(`/api/articulos/buscar?${parametros}`, { signal: control.signal });
+        if (!respuesta.ok) throw new Error();
+        const datos = await respuesta.json();
+        if (!control.signal.aborted) setResultados({ ...datos, clave: claveConsulta });
+      } catch {
+        if (!control.signal.aborted) setResultados({ clave: claveConsulta, error: true });
+      }
+    }, 220);
+    return () => {
+      clearTimeout(espera);
+      control.abort();
+    };
+  }, [claveConsulta, consulta, pagina]);
+
+  useEffect(() => {
+    if (activo >= 0) listaRef.current?.children[activo]?.scrollIntoView({ block: "nearest" });
+  }, [activo]);
+
+  useEffect(() => {
     // Taller: catálogo de conceptos con código ("1" = Reparar…).
     if (conTipo) {
       fetch("/api/taller/conceptos")
@@ -100,7 +131,7 @@ export default function EditorLineas({ lineas, setLineas, precio = "venta", conT
   function buscarArticulo() {
     const vacia = lineas.findIndex((l) => !l.descripcion?.trim() && !l.articulo);
     if (vacia >= 0) {
-      const descs = contenedorRef.current?.querySelectorAll("input[data-editor-desc]");
+      const descs = contenedorRef.current?.querySelectorAll("[data-editor-desc]");
       descs?.[vacia]?.focus();
     } else {
       anadirLineaYFoco();
@@ -111,7 +142,7 @@ export default function EditorLineas({ lineas, setLineas, precio = "venta", conT
   function anadirLineaYFoco(grupo) {
     setLineas((ls) => [...ls, nuevaLinea(grupo)]);
     setTimeout(() => {
-      const descs = contenedorRef.current?.querySelectorAll("input[data-editor-desc]");
+      const descs = contenedorRef.current?.querySelectorAll("[data-editor-desc]");
       descs?.[descs.length - 1]?.focus();
     }, 0);
   }
@@ -135,7 +166,39 @@ export default function EditorLineas({ lineas, setLineas, precio = "venta", conT
           : l
       )
     );
+    setCodigosElegidos((codigos) => ({ ...codigos, [a._id]: a.codigo }));
     setSugerenciasEn(null);
+  }
+
+  function abrirCatalogo(indice) {
+    setSugerenciasEn(indice);
+    setPagina(1);
+    setActivo(-1);
+    setResultados(null);
+  }
+
+  function tecladoCatalogo(evento, indice) {
+    if (evento.nativeEvent.isComposing || evento.shiftKey || evento.ctrlKey || evento.altKey || evento.metaKey) return;
+    if (evento.key === "Escape" && sugerenciasEn === indice) {
+      evento.stopPropagation();
+      setSugerenciasEn(null);
+      return;
+    }
+    if (evento.key === "ArrowDown" && sugerenciasEn !== indice) {
+      evento.preventDefault();
+      abrirCatalogo(indice);
+      return;
+    }
+    if (sugerenciasEn !== indice || !articulos.length) return;
+    if (evento.key === "ArrowDown" || (evento.key === "ArrowUp" && activo >= 0)) {
+      evento.preventDefault();
+      const paso = evento.key === "ArrowDown" ? 1 : -1;
+      setActivo(Math.max(-1, Math.min(articulos.length - 1, activo + paso)));
+    } else if (evento.key === "Enter" && articulos[activo]) {
+      evento.preventDefault();
+      evento.stopPropagation();
+      aplicarArticulo(indice, articulos[activo]);
+    }
   }
 
   async function crearArticulo() {
@@ -160,25 +223,11 @@ export default function EditorLineas({ lineas, setLineas, precio = "venta", conT
       });
       const datos = await r.json();
       if (!r.ok) throw new Error(datos.error || "Error al crear el artículo");
-      setArticulos((as) => [...as, datos]);
       aplicarArticulo(creando.indice, datos);
       setCreando(null);
     } catch (e) {
       setErrorAlta(e.message);
     }
-  }
-
-  function coincidencias(texto) {
-    const q = texto.trim().toLowerCase();
-    if (!q) return articulos.slice(0, 6);
-    return articulos
-      .filter(
-        (a) =>
-          a.descripcion?.toLowerCase().includes(q) ||
-          a.codigo?.toLowerCase().includes(q) ||
-          a.referenciaProveedor?.toLowerCase().includes(q)
-      )
-      .slice(0, 6);
   }
 
   // Conceptos de taller que coinciden por código ("1") o por texto ("reparar").
@@ -277,8 +326,14 @@ export default function EditorLineas({ lineas, setLineas, precio = "venta", conT
     // Total de la línea con IVA (como en el ticket/documento impreso).
     const { base, iva } = importesLinea(l);
     const totalLinea = base + iva;
+    const mostrarCatalogo = sugerenciasEn === i && creando?.indice !== i;
+    const codigoElegido = codigosElegidos[l.articulo];
     return (
-      <div key={i} className="relative">
+      <div key={i} className="relative" onBlur={(evento) => {
+        if (mostrarCatalogo && !evento.relatedTarget?.closest?.("[data-catalogo-articulos]")) {
+          setSugerenciasEn(null);
+        }
+      }}>
         <div className="grid grid-cols-12 gap-2 items-center">
           <div className={`${conTipo ? (conDescuento ? "col-span-3" : "col-span-4") : conDescuento ? "col-span-4" : "col-span-5"} relative`}>
             {conTipo && l.codigo && (
@@ -295,12 +350,17 @@ export default function EditorLineas({ lineas, setLineas, precio = "venta", conT
               value={l.descripcion}
               minRows={1}
               maxRows={10}
-              onFocus={() => setSugerenciasEn(i)}
+              onFocus={() => abrirCatalogo(i)}
+              onClick={() => { if (!mostrarCatalogo) abrirCatalogo(i); }}
               onChange={(e) => {
+                if (!mostrarCatalogo || e.target.value.trim() !== (l.descripcion ?? "").trim()) abrirCatalogo(i);
                 cambiar(i, "descripcion", e.target.value);
-                setSugerenciasEn(i);
               }}
-              onKeyDown={(e) => e.key === "Escape" && setSugerenciasEn(null)}
+              onKeyDown={(e) => tecladoCatalogo(e, i)}
+              aria-label="Descripción o artículo de la línea"
+              aria-autocomplete="list"
+              aria-controls={mostrarCatalogo ? idCatalogo : undefined}
+              aria-activedescendant={mostrarCatalogo && articulos[activo] ? `${idCatalogo}-${activo}` : undefined}
               className={`input w-full text-base sm:text-sm resize-none ${conTipo && l.codigo ? "!pl-8" : ""}`}
               autoComplete="off"
             />
@@ -400,8 +460,11 @@ export default function EditorLineas({ lineas, setLineas, precio = "venta", conT
         )}
 
         {/* Sugerencias del catálogo + alta rápida de artículo */}
-        {sugerenciasEn === i && creando?.indice !== i && (
-          <div className="absolute left-0 top-full z-30 mt-1 w-full sm:w-[46%] min-w-[280px] rounded-lg border border-slate-200 bg-white shadow-xl overflow-hidden">
+        {l.articulo && !mostrarCatalogo && (
+          <p role="status" className="mt-1 text-xs font-semibold text-emerald-700">Artículo vinculado{codigoElegido ? `: ${codigoElegido}` : " al catálogo"}</p>
+        )}
+        {mostrarCatalogo && (
+          <div data-catalogo-articulos className="mt-1 w-full rounded-lg border border-slate-200 bg-white shadow-lg overflow-hidden">
             {conTipo && conceptosCoincidentes(l.descripcion).length > 0 && (
               <>
                 <p className="px-3 pt-2 pb-1 text-[0.625rem] font-bold uppercase tracking-wider text-slate-400">
@@ -427,25 +490,47 @@ export default function EditorLineas({ lineas, setLineas, precio = "venta", conT
                 <div className="border-t border-slate-100" />
               </>
             )}
-            {coincidencias(l.descripcion).map((a) => (
-              <button
-                key={a._id}
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  aplicarArticulo(i, a);
-                }}
-                className="w-full flex items-center justify-between gap-2 px-3 py-3 sm:py-2 text-left text-[0.9375rem] sm:text-sm hover:bg-accent/10 transition-colors"
-              >
-                <span className="truncate text-slate-700">
-                  {a.codigo && <span className="text-slate-400 text-xs mr-1.5 num">{a.codigo}</span>}
-                  {a.descripcion}
-                </span>
-                <span className="shrink-0 text-xs text-slate-500 num">
-                  {euros(precio === "compra" ? a.precioCompra ?? 0 : a.precioVenta ?? 0)}
-                </span>
-              </button>
-            ))}
+            <p role="status" className="px-3 py-2 text-xs text-slate-600">
+              {!resultado ? "Buscando artículos…" : resultado.error ? "No se pudo consultar el catálogo." :
+                articulos.length ? `Artículos · página ${pagina} · ${articulos.length} resultados` : "No hay artículos que coincidan."}
+              {articulos.length > 0 && " · ↓ y Enter para elegir"}
+              {resultado?.error && <button type="button" className="ml-2 font-semibold text-accent" onMouseDown={(e) => e.preventDefault()} onClick={() => setReintento((intentos) => intentos + 1)}>Reintentar</button>}
+            </p>
+            <div id={idCatalogo} ref={listaRef} role="listbox" aria-label="Artículos encontrados" className="max-h-56 overflow-y-auto overscroll-contain divide-y divide-slate-100">
+              {articulos.map((a, indice) => (
+                <button
+                  key={a._id}
+                  id={`${idCatalogo}-${indice}`}
+                  role="option"
+                  aria-selected={indice === activo}
+                  type="button"
+                  tabIndex={-1}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => aplicarArticulo(i, a)}
+                  className={`w-full flex items-start justify-between gap-3 px-3 py-2 text-left text-sm ${indice === activo ? "bg-sky-100 ring-1 ring-inset ring-sky-500" : "hover:bg-sky-50"}`}
+                >
+                  <span className="min-w-0 break-words text-slate-800">
+                    {a.descripcion}
+                    {(a.codigo || a.referenciaProveedor) && <span className="block text-xs text-slate-600 num">{[a.codigo, a.referenciaProveedor].filter(Boolean).join(" · ")}</span>}
+                  </span>
+                  <span className="shrink-0 text-xs text-slate-600 num">
+                    {euros(precio === "compra" ? a.precioCompra ?? 0 : a.precioVenta ?? 0)}
+                  </span>
+                </button>
+              ))}
+            </div>
+            {(pagina > 1 || resultado?.hayMas) && (
+              <div className="flex justify-between gap-2 border-t border-slate-200 px-3 py-2 text-xs font-semibold text-accent">
+                {[{ paso: -1, texto: "Anterior", visible: pagina > 1 }, { paso: 1, texto: "Más resultados", visible: resultado?.hayMas }].map(({ paso, texto, visible }) => visible && (
+                  <button key={paso} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => {
+                    setPagina(pagina + paso);
+                    setActivo(-1);
+                    setResultados(null);
+                    if (listaRef.current) listaRef.current.scrollTop = 0;
+                  }}>{texto}</button>
+                ))}
+              </div>
+            )}
             <button
               type="button"
               onMouseDown={(e) => {
@@ -522,7 +607,7 @@ export default function EditorLineas({ lineas, setLineas, precio = "venta", conT
   return (
     <div className="space-y-2" ref={contenedorRef} onKeyDown={(e) => enterComoTab(e, contenedorRef, () => anadirLineaYFoco())}>
       <label className="text-xs uppercase tracking-wider text-slate-500">
-        Líneas <span className="normal-case font-normal">— escribe para buscar en artículos · Enter pasa al siguiente campo</span>
+        Líneas <span className="normal-case font-normal">— busca por descripción, código o referencia · ↓ y Enter para elegir</span>
       </label>
 
       {conGrupo && (

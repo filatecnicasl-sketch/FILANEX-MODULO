@@ -1,5 +1,22 @@
 import { Schema } from "mongoose";
 import { modeloTenant } from "./tenant.js";
+import { CAMPOS_FACTURA, LINEAS_FACTURA } from "../services/factura-luz-detalle.js";
+
+const facturaDetalleSchema = new Schema({
+  periodoDesde: String,
+  periodoHasta: String,
+  diasPeriodo: Number,
+  diasPeriodoEstimados: Boolean,
+  ...Object.fromEntries(Object.keys(CAMPOS_FACTURA).map((campo) => [campo, Number])),
+  ...Object.fromEntries(Object.entries(LINEAS_FACTURA).map(([seccion, campos]) => [seccion, {
+    type: [new Schema({
+      tramo: String,
+      importe: Number,
+      ...Object.fromEntries(Object.keys(campos).map((campo) => [campo, Number])),
+    }, { _id: false })],
+    default: undefined,
+  }])),
+}, { _id: false });
 
 // Normaliza un CUPS: mayúsculas, sin espacios ni guiones.
 export function normalizarCups(cups) {
@@ -39,6 +56,7 @@ const suministroSchema = new Schema(
     potencias: [
       { type: Number, min: 0 }, // P1…P6 en kW
     ],
+    facturaDetalle: facturaDetalleSchema,
     consumoAnual: { type: Number, default: 0 }, // kWh/año (dato del estudio)
     presupuestoAnual: { type: Number, default: 0 }, // €/año objetivo: alimenta la desviación
     // Ciclo del suministro (propuesta ROLUSUR 15/10): "en_tramite" mientras

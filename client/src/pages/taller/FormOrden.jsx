@@ -7,6 +7,7 @@ import { useCierreProtegido } from "../../lib/cierreProtegido.js";
 import { enterComoTab } from "../../utils/enter-tab.js";
 import { ESTADOS_OT, TRABAJOS_TALLER, aFechaInput } from "./datos.js";
 import { cargarClientesLigeros } from "../../lib/clientesLigeros.js";
+import { payloadToken } from "../../lib/sesion.js";
 
 const campo = "input w-full";
 
@@ -134,7 +135,10 @@ function SeccionTiempos({ ordenId, tiempos, lineas, onCambio }) {
 // luz — al volver a abrirla el borrador se recupera solo. Al guardar de
 // verdad, el borrador se elimina. (Petición de Montiel: "seguimos perdiendo
 // datos recogidos sin motivo".)
-const CLAVE_BORRADOR = (id) => `filanex-borrador-orden-${id ?? "nueva"}`;
+const CLAVE_BORRADOR = (id) => {
+  const sesion = payloadToken();
+  return `filanex-borrador-orden-${sesion?.db ?? sesion?.t ?? sesion?.slug ?? "sin-empresa"}-${sesion?.sub ?? "sin-usuario"}-${id ?? "nueva"}`;
+};
 
 function borradorInicial(orden) {
   const id = orden?._id ?? null;
@@ -167,11 +171,13 @@ export default function FormOrden({ orden, onCerrar, onGuardada }) {
   const [clientes, setClientes] = useState([]);
   const [aseguradoras, setAseguradoras] = useState([]);
   const [creandoVehiculo, setCreandoVehiculo] = useState(false);
+  const [clientePendiente, setClientePendiente] = useState(false);
   const [nuevoVehiculo, setNuevoVehiculo] = useState({ matricula: "", marca: "", modelo: "" });
   const [form, setForm] = useState(() => {
     const inicial = {
     vehiculoId: orden?.vehiculo?._id ?? orden?.vehiculo ?? "",
     clienteId: orden?.cliente?._id ?? orden?.cliente ?? "",
+    clienteNombre: orden?.clienteNombre ?? "",
     telefono: orden?.telefono ?? "",
     trabajos: orden?.trabajos ?? [],
     fechaEntrada: aFechaInput(orden?.fechaEntrada ?? new Date()),
@@ -250,7 +256,9 @@ export default function FormOrden({ orden, onCerrar, onGuardada }) {
     const v = vehiculos.find((x) => x._id === id);
     setForm((f) => {
       const siguiente = { ...f, vehiculoId: id };
-      if (v?.cliente) siguiente.clienteId = v.cliente;
+      siguiente.clienteId = v?.cliente?._id ?? v?.cliente ?? "";
+      siguiente.clienteNombre = v?.clienteNombre ?? "";
+      siguiente.telefono = clientes.find((c) => c._id === siguiente.clienteId)?.telefono ?? "";
       if (String(siguiente.clienteId ?? "") !== String(f.clienteId ?? "")) siguiente.presupuestos = [];
       return siguiente;
     });
@@ -258,7 +266,7 @@ export default function FormOrden({ orden, onCerrar, onGuardada }) {
 
   function elegirCliente(id) {
     const c = clientes.find((x) => x._id === id);
-    setForm((f) => ({ ...f, clienteId: id, telefono: c?.telefono ?? f.telefono, presupuestos: [] }));
+    setForm((f) => ({ ...f, clienteId: id, clienteNombre: c?.nombre ?? "", telefono: c?.telefono ?? "", presupuestos: [] }));
   }
 
   function alternarPresupuesto(p) {
@@ -307,25 +315,27 @@ export default function FormOrden({ orden, onCerrar, onGuardada }) {
     setGuardando(true);
     setError(null);
     try {
+      if (clientePendiente) throw new Error("Termina de crear el cliente con «Crear y seleccionar» antes de guardar la orden.");
+      if (creandoVehiculo) throw new Error("Termina de crear el vehículo con «Crear y seleccionar» antes de guardar la orden.");
       const vehiculo = vehiculos.find((v) => v._id === form.vehiculoId);
       if (!vehiculo) throw new Error("Elige el vehículo");
       const cliente = clientes.find((c) => c._id === form.clienteId);
       const cuerpo = {
         vehiculo: vehiculo._id,
         matricula: vehiculo.matricula,
-        cliente: cliente?._id,
-        clienteNombre: cliente?.nombre ?? vehiculo.clienteNombre,
-        telefono: form.telefono.trim() || undefined,
+        cliente: form.clienteId || null,
+        clienteNombre: cliente?.nombre ?? form.clienteNombre,
+        telefono: form.telefono.trim(),
         trabajos: form.trabajos,
-        motivo: form.motivo.trim() || undefined,
-        notasInternas: form.notasInternas.trim() || undefined,
-        km: form.km === "" ? undefined : Number(form.km),
+        motivo: form.motivo.trim(),
+        notasInternas: form.notasInternas.trim(),
+        km: form.km === "" ? null : Number(form.km),
         estado: form.estado,
-        fechaEntrada: form.fechaEntrada || undefined,
-        fechaEntregaPrevista: form.fechaEntregaPrevista || undefined,
+        fechaEntrada: form.fechaEntrada || null,
+        fechaEntregaPrevista: form.fechaEntregaPrevista || null,
         lineas: lineas.filter((l) => l.descripcion),
         aseguradora: form.aseguradora || null,
-        numeroSiniestro: form.numeroSiniestro.trim() || undefined,
+        numeroSiniestro: form.numeroSiniestro.trim(),
         franquicia: form.aseguradora && form.franquicia ? Number(form.franquicia) : 0,
         facturarA: form.aseguradora ? form.facturarA : "cliente",
         presupuesto: form.presupuestos[0] || null,
@@ -338,8 +348,9 @@ export default function FormOrden({ orden, onCerrar, onGuardada }) {
       });
       const datos = await r.json();
       if (!r.ok) throw new Error(datos.error || "No se pudo guardar la orden");
-      localStorage.removeItem(CLAVE_BORRADOR(orden?._id ?? null));
+      try { localStorage.removeItem(CLAVE_BORRADOR(orden?._id ?? null)); } catch {}
       recuperado.current = false;
+      if (datos.aviso) window.alert(datos.aviso);
       onGuardada(datos);
     } catch (e2) {
       setError(e2.message);
@@ -453,6 +464,7 @@ export default function FormOrden({ orden, onCerrar, onGuardada }) {
                 valor={form.clienteId}
                 onChange={elegirCliente}
                 onCreado={(c) => setClientes((cs) => [...cs, c])}
+                onPendiente={setClientePendiente}
               />
             </div>
           </div>

@@ -309,10 +309,10 @@ export default function TallerValoracionesPage() {
   }
 
   async function borrar(v) {
-    if (!window.confirm(`¿Borrar la valoración ${v.numero}?`)) return;
+    if (!window.confirm(`¿Archivar la valoración ${v.numero}? Se conserva en el historial con su orden vinculada.`)) return;
     const r = await fetch(`/api/taller/valoraciones/${v._id}`, { method: "DELETE" });
     if (r.ok) cargar();
-    else alert((await r.json()).error || "No se pudo borrar");
+    else alert((await r.json()).error || "No se pudo archivar");
   }
 
   const totalForm = lineas.reduce((s, l) => s + (Number(l.importe) || 0), 0);
@@ -421,7 +421,7 @@ export default function TallerValoracionesPage() {
                         Editar
                       </button>
                       <button onClick={() => borrar(v)} className="text-xs text-rose-400 hover:underline">
-                        Borrar
+                        Archivar
                       </button>
                     </td>
                   </tr>

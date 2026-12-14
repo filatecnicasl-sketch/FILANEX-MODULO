@@ -7,6 +7,10 @@ const cuentaSchema = new Schema(
     passwordHash: { type: String, required: true }, // scrypt "salt:hash"
     rol: { type: String, enum: ["admin", "usuario"], default: "usuario" },
     superadmin: { type: Boolean, default: false }, // solo la cuenta raíz de la plataforma
+    // Secciones a las que puede entrar un usuario (rol "usuario"). Sin definir
+    // (cuentas anteriores) conserva el acceso previo hasta que el administrador
+    // la configure; los administradores no usan esta lista.
+    permisos: { type: [String], default: undefined },
     tenant: { type: Schema.Types.ObjectId, ref: "Tenant", required: true },
     activa: { type: Boolean, default: true },
     ultimoAcceso: { type: Date },

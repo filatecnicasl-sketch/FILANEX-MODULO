@@ -51,8 +51,8 @@ export const MODULOS = {
   },
   carpinteria: {
     nombre: "Carpintería",
-    descripcion: "Proyectos, materiales y partidas de obra.",
-    disponible: false,
+    descripcion: "Trabajos a medida, materiales y fabricación.",
+    disponible: true,
   },
 };
 

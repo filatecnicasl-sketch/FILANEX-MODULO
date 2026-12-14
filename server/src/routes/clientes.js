@@ -1,17 +1,42 @@
 import { Router } from "express";
+import { permiteArea } from "../config/permisos.js";
 import multer from "multer";
 import * as XLSX from "xlsx";
 import Cliente from "../models/Cliente.js";
 import Vehiculo from "../models/Vehiculo.js";
+import FacturaVenta from "../models/FacturaVenta.js";
+import AgendaEvento from "../models/AgendaEvento.js";
+import Aparato from "../models/Aparato.js";
+import AlbaranVenta from "../models/AlbaranVenta.js";
+import Aseguradora from "../models/Aseguradora.js";
+import Cita from "../models/Cita.js";
+import ComisionEnergia from "../models/ComisionEnergia.js";
+import EstudioEnergia from "../models/EstudioEnergia.js";
+import Llamada from "../models/Llamada.js";
+import MensajeWhatsApp from "../models/MensajeWhatsApp.js";
+import OrdenServicio from "../models/OrdenServicio.js";
+import OrdenTrabajo from "../models/OrdenTrabajo.js";
+import TrabajoCarpinteria from "../models/TrabajoCarpinteria.js";
+import PrestamoCortesia from "../models/PrestamoCortesia.js";
+import Presupuesto from "../models/Presupuesto.js";
+import Recurrencia from "../models/Recurrencia.js";
+import Remesa from "../models/Remesa.js";
+import Suministro from "../models/Suministro.js";
+import Tramite from "../models/Tramite.js";
 import { siguienteCodigoFicha } from "../services/codigoFicha.js";
-import { buscarPorNif, errorNifDuplicado } from "../services/nifDuplicado.js";
 import { normalizarNIF, normalizarMatricula } from "../services/validacion.js";
 import { contextoTrasSubida } from "../middleware/empresa.js";
 import { guardarArchivo, urlPublica } from "../services/storage.js";
 import { slugActual } from "../models/tenant.js";
+import { archivarEntidad, referenciasEntidad } from "../services/referenciasEntidad.js";
 import { borrarSubida } from "../middleware/upload.js";
 
 const router = Router();
+const modelosConReferenciaCliente = [
+  Cliente, Vehiculo, FacturaVenta, AgendaEvento, Aparato, AlbaranVenta, Aseguradora,
+  Cita, ComisionEnergia, EstudioEnergia, Llamada, MensajeWhatsApp, OrdenServicio,
+  OrdenTrabajo, TrabajoCarpinteria, PrestamoCortesia, Presupuesto, Recurrencia, Remesa, Suministro, Tramite,
+];
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
@@ -19,15 +44,15 @@ const upload = multer({
 
 const CAMPOS = [
   "codigo", "fechaAlta", "nombre", "nif", "grupo", "email", "telefono", "telefono2", "iban", "banco", "bic",
-  "direccion", "direccionEntrega", "esAdministracionPublica", "comunicaciones", "notas",
+  "direccion", "direccionEntrega", "esAdministracionPublica", "comunicaciones", "notas", "confirmacionIdentidad",
 ];
 
-const limpiarIban = (iban) => iban?.replace(/\s/g, "").toUpperCase() || undefined;
+const limpiarIban = (iban) => iban?.replace(/\s/g, "").toUpperCase() || "";
 
 function limpiar(body) {
   const datos = {};
   for (const c of CAMPOS) {
-    if (body[c] !== undefined) datos[c] = body[c] === "" ? undefined : body[c];
+    if (body[c] !== undefined) datos[c] = body[c] === "" && c === "fechaAlta" ? null : body[c];
   }
   if (datos.iban) datos.iban = limpiarIban(datos.iban);
   if (datos.comunicaciones?.whatsapp) {
@@ -45,6 +70,12 @@ function limpiar(body) {
 router.get("/", async (req, res, next) => {
   try {
     const q = (req.query.q ?? "").trim();
+    const completo = permiteArea(req.usuario, "ventas") && req.query.completo === "1";
+    const visibilidad = { mostrador: { $ne: true }, ...(req.query.archivados === "1" ? {} : { archivado: { $ne: true } }) };
+    if (completo && /^\d+$/.test(q)) {
+      const porCodigo = await Cliente.find({ ...visibilidad, codigo: q }).sort({ nombre: 1 }).limit(5000);
+      if (porCodigo.length) return res.json(porCodigo);
+    }
     // Búsqueda por teléfono tolerante a espacios/separadores: escribir
     // "600123456" encuentra el "600 123 456" guardado (y al revés).
     const digitos = q.replace(/[\s.\-/]/g, "");
@@ -85,11 +116,11 @@ router.get("/", async (req, res, next) => {
         }
       : {};
     // El cliente genérico del TPV ("Consumidor final") no aparece aquí.
-    const filtro = { $and: [busqueda, { mostrador: { $ne: true } }] };
+    const filtro = { ...busqueda, ...visibilidad };
 
     // ?completo=1 → ficha de Clientes: documento entero (la búsqueda con q
     // acota el resultado).
-    if (req.query.completo === "1") {
+    if (completo) {
       const lista = await Cliente.find(filtro).sort({ nombre: 1 }).limit(5000);
       return res.json(lista);
     }
@@ -107,8 +138,14 @@ router.get("/", async (req, res, next) => {
       }
     )
       .sort({ nombre: 1 })
-      .limit(15000);
-    res.json(lista);
+      .limit(15000)
+      .lean();
+    const matriculas = await Vehiculo.aggregate([
+      { $match: { cliente: { $in: lista.map((c) => c._id) } } },
+      { $group: { _id: "$cliente", matriculas: { $addToSet: "$matricula" } } },
+    ]);
+    const porCliente = new Map(matriculas.map((v) => [String(v._id), v.matriculas]));
+    res.json(lista.map((c) => ({ ...c, matriculas: porCliente.get(String(c._id)) ?? [] })));
   } catch (err) {
     next(err);
   }
@@ -124,11 +161,9 @@ router.post("/", async (req, res, next) => {
     // Normaliza el NIF (mayúsculas, sin espacios/puntos/guiones) para que la
     // deduplicación funcione aunque se escriba con o sin letra/guiones.
     if (datos.nif) datos.nif = normalizarNIF(datos.nif) || datos.nif;
-    // El NIF/CIF identifica al cliente: no se admiten fichas duplicadas.
-    const existente = await buscarPorNif(Cliente, datos.nif, null);
-    if (existente) return errorNifDuplicado(res, "un cliente", existente);
     // Código de ficha: el que traiga o el siguiente libre.
     if (!datos.codigo) datos.codigo = await siguienteCodigoFicha(Cliente);
+    if (datos.confirmacionIdentidad) datos.confirmacionIdentidad = { motivo: String(datos.confirmacionIdentidad.motivo ?? "").slice(0, 2000), usuario: String(req.usuario?.sub || ""), fecha: new Date() };
     const cliente = await Cliente.create(datos);
     res.status(201).json(cliente);
   } catch (err) {
@@ -160,18 +195,6 @@ router.post("/rapido", async (req, res, next) => {
       return res.status(400).json({ error: "Para dar de alta el cliente hay que indicar el teléfono" });
     }
 
-    // Si ya existe una ficha con ese NIF se devuelve en vez de duplicar.
-    if (nif) {
-      const existente = await buscarPorNif(Cliente, nif, null);
-      if (existente) return res.status(200).json(existente);
-    } else {
-      // Sin NIF: se evita repetir el mismo nombre y teléfono.
-      const repetido = await Cliente.findOne({
-        nombre: { $regex: `^${nombre.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, $options: "i" },
-        ...(telefono ? { telefono } : {}),
-      });
-      if (repetido) return res.status(200).json(repetido);
-    }
 
     const codigo = await siguienteCodigoFicha(Cliente);
     const cliente = await Cliente.create({
@@ -180,6 +203,7 @@ router.post("/rapido", async (req, res, next) => {
       telefono,
       telefono2,
       email,
+      confirmacionIdentidad: req.body.confirmacionIdentidad?.motivo ? { motivo: String(req.body.confirmacionIdentidad.motivo), usuario: String(req.usuario?.sub || ""), fecha: new Date() } : undefined,
       nif: nif ?? `SIN NIF ${codigo}`,
       ...(Object.keys(dir).length > 0 ? { direccion: dir } : {}),
     });
@@ -192,11 +216,7 @@ router.post("/rapido", async (req, res, next) => {
 router.put("/:id", async (req, res, next) => {
   try {
     const datos = limpiar(req.body);
-    // También al editar: el NIF nuevo no puede ser el de otro cliente.
-    if (datos.nif) {
-      const existente = await buscarPorNif(Cliente, datos.nif, req.params.id);
-      if (existente) return errorNifDuplicado(res, "otro cliente", existente);
-    }
+    if (datos.confirmacionIdentidad) datos.confirmacionIdentidad = { motivo: String(datos.confirmacionIdentidad.motivo ?? "").slice(0, 2000), usuario: String(req.usuario?.sub || ""), fecha: new Date() };
     const cliente = await Cliente.findByIdAndUpdate(req.params.id, datos, {
       new: true,
       omitUndefined: true,
@@ -208,29 +228,31 @@ router.put("/:id", async (req, res, next) => {
   }
 });
 
+router.post("/:id/restaurar", async (req, res, next) => {
+  try {
+    const cliente = await Cliente.findOneAndUpdate(
+      { _id: req.params.id, archivado: true },
+      { $set: { archivado: false }, $unset: { archivadoEn: "", archivoMotivo: "" } },
+      { new: true }
+    );
+    if (!cliente) return res.status(404).json({ error: "Cliente archivado no encontrado" });
+    res.json(cliente);
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.delete("/:id", async (req, res, next) => {
   try {
     const cliente = await Cliente.findById(req.params.id);
     if (!cliente) return res.status(404).json({ error: "Cliente no encontrado" });
-    // Sus vehículos no pueden quedar huérfanos (caso del 4555LKD: al borrar
-    // al titular, el coche quedaba sin dueño pero con el nombre en texto
-    // libre, y al buscarlo por matrícula "el cliente no existe"). Si tienen
-    // historial de taller, se bloquea el borrado; si están vacíos, se
-    // borran con él.
-    const vehiculos = await Vehiculo.find({ cliente: cliente._id }).select("matricula historial");
-    const conHistorial = vehiculos.filter((v) => (v.historial ?? []).length > 0);
-    if (conHistorial.length > 0) {
-      return res.status(409).json({
-        error: `No se puede borrar: ${cliente.nombre} tiene ${conHistorial.length} vehículo(s) con historial de taller (${conHistorial.map((v) => v.matricula).join(", ")}). Borra primero ese historial o deja el cliente archivado.`,
-      });
+    for (const modelo of modelosConReferenciaCliente) void modelo.modelName;
+    const referencias = await referenciasEntidad("Cliente", cliente._id);
+    if (referencias.length) {
+      return res.status(409).json({ error: "No se puede eliminar ni archivar este cliente porque tiene documentos o registros vinculados. Su ficha y su histórico se conservan.", referencias });
     }
-    await Vehiculo.deleteMany({ cliente: cliente._id });
-    await cliente.deleteOne();
-    // Los documentos adjuntos también se borran del almacenamiento.
-    for (const d of cliente.documentos ?? []) {
-      await borrarSubida(d.url).catch(() => {});
-    }
-    res.json({ ok: true });
+    const archivado = await archivarEntidad(Cliente, { _id: cliente._id }, req.body?.motivo || "Archivo solicitado desde la ficha de clientes");
+    res.json({ ok: true, archivado: archivado.archivado, referencias });
   } catch (err) {
     next(err);
   }

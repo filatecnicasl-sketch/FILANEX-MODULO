@@ -14,6 +14,7 @@ const CADUCIDAD_RESERVA_MS = 2 * 60 * 1000;
 export async function idempotencia(req, res, next) {
   const clave = req.get("X-Idem-Key");
   if (!clave || req.method === "GET") return next();
+  if (req.method === "POST" && /^\/facturas-venta\/[^/]+\/cobros\/?$/.test(req.path)) return next();
 
   let reserva;
   try {

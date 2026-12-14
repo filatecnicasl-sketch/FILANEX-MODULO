@@ -5,8 +5,7 @@ import ModalPrestamoCortesia from "./ModalPrestamoCortesia.jsx";
 import EnviarWhatsApp from "../../components/EnviarWhatsApp.jsx";
 import { imprimirHojaEntrada } from "../../components/MenuImprimirOrden.jsx";
 import { imprimirJustificanteCitaTaller } from "../../utils/imprimir-cita-taller.js";
-import { cargarClientesLigeros, invalidarClientesLigeros } from "../../lib/clientesLigeros.js";
-import { PROVINCIAS_ES } from "../../lib/provincias.js";
+import { cargarClientesLigeros } from "../../lib/clientesLigeros.js";
 import { urlApiConSesion } from "../../lib/sesion.js";
 import { useCierreProtegido } from "../../lib/cierreProtegido.js";
 
@@ -320,23 +319,34 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
     }
   }, [form.matricula, form.cliente, vehiculos]);
 
-  // Elegir de la cartera rellena nombre y teléfono; también vale texto libre.
+  const fichaCliente = clientes.find((cliente) => String(cliente._id) === String(form.cliente));
+  const nifFicha = /^SIN[\s-]+NIF\b/i.test(fichaCliente?.nif ?? "") ? "" : fichaCliente?.nif ?? "";
+
+  function escribirCliente(nombre, seleccion) {
+    if (seleccion) return;
+    setForm((f) => ({
+      ...f,
+      clienteNombre: nombre,
+      cliente: "",
+      ...(f.cliente ? { nif: "", telefono: "", email: "", whatsappAutorizado: false } : {}),
+    }));
+    setReasignarCliente(false);
+  }
+
   function elegirCliente(op) {
     if (!op) return;
     setForm((f) => ({
       ...f,
       cliente: op._id,
       clienteNombre: op.nombre,
-      telefono: op.telefono ?? f.telefono,
-      email: op.email ?? f.email,
-      nif: op.nif ?? f.nif,
+      telefono: op.telefono || (f.cliente ? "" : f.telefono),
+      email: op.email || (f.cliente ? "" : f.email),
+      nif: String(f.cliente) === String(op._id) ? f.nif : "",
       whatsappAutorizado: op.comunicaciones?.whatsapp?.autorizado ?? false,
     }));
     setReasignarCliente(false);
   }
 
-  // Búsqueda por matrícula: al elegir un vehículo se rellenan cliente y
-  // teléfono si estaban vacíos.
   const opcionesVehiculos = vehiculos.map((v) => ({
     _id: v._id,
     nombre: v.matricula,
@@ -346,16 +356,11 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
   function elegirVehiculo(op) {
     if (!op) return;
     const v = vehiculos.find((x) => String(x._id) === String(op._id));
-    const cli = clientes.find((c) => String(c._id) === String(v?.cliente) || c.nombre === v?.clienteNombre);
     setForm((f) => ({
       ...f,
       matricula: op.nombre,
       marca: v?.marca ?? f.marca,
       modelo: v?.modelo ?? f.modelo,
-      cliente: f.cliente || cli?._id || "",
-      clienteNombre: f.clienteNombre || v?.clienteNombre || f.clienteNombre,
-      telefono: f.telefono || cli?.telefono || f.telefono,
-      whatsappAutorizado: f.whatsappAutorizado || cli?.comunicaciones?.whatsapp?.autorizado || false,
     }));
     setReasignarCliente(false);
   }
@@ -381,7 +386,32 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
     });
   }
 
+  const titularSugerido = conflictoVehiculo && clientes.find((cliente) => String(cliente._id) === String(conflictoVehiculo.cliente?._id ?? conflictoVehiculo.cliente));
   const matriculaExiste = vehiculos.some((v) => v.matricula?.toUpperCase() === form.matricula?.toUpperCase());
+  const matriculaContacto = String(form.matricula || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const [contactosPrevios, setContactosPrevios] = useState(null);
+  const buscarContacto = !cita && !form.cliente && !titularSugerido && matriculaContacto.length >= 6;
+
+  useEffect(() => {
+    if (!buscarContacto) return;
+    const control = new AbortController();
+    const temporizador = setTimeout(async () => {
+      try {
+        const respuesta = await fetch(`/api/taller/citas/contactos-previos?matricula=${encodeURIComponent(matriculaContacto)}`, { signal: control.signal });
+        if (!respuesta.ok) throw new Error();
+        const contactos = await respuesta.json();
+        if (!control.signal.aborted) setContactosPrevios({ matricula: matriculaContacto, contactos });
+      } catch {
+        if (!control.signal.aborted) setContactosPrevios({ matricula: matriculaContacto, error: true });
+      }
+    }, 250);
+    return () => { clearTimeout(temporizador); control.abort(); };
+  }, [buscarContacto, matriculaContacto]);
+
+  const historialContacto = buscarContacto && contactosPrevios?.matricula === matriculaContacto ? contactosPrevios : null;
+  function reutilizarContacto(contacto) {
+    setForm((actual) => ({ ...actual, clienteNombre: contacto.nombre, telefono: contacto.telefono }));
+  }
 
   // Localizador al crear la cita: busca valoraciones (PER) y presupuestos
   // por número, matrícula, compañía o cliente y rellena la cita con ellos.
@@ -407,17 +437,12 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
     setTextoLocalizar(op.nombre);
     if (op._tipo === "valoracion") {
       const v = op._ref;
-      // Como al elegir la matrícula a mano: también intenta rellenar cliente.
       const veh = vehiculos.find((x) => x.matricula?.toUpperCase() === v.matricula?.toUpperCase());
-      const cli = clientes.find((c) => String(c._id) === String(veh?.cliente) || c.nombre === veh?.clienteNombre);
       setForm((f) => ({
         ...f,
         matricula: v.matricula,
         marca: veh?.marca ?? v.marca ?? f.marca,
         modelo: veh?.modelo ?? v.modelo ?? f.modelo,
-        cliente: f.cliente || cli?._id || "",
-        clienteNombre: f.clienteNombre || veh?.clienteNombre || f.clienteNombre,
-        telefono: f.telefono || cli?.telefono || f.telefono,
         aseguradora: v.aseguradora?._id ?? v.aseguradora ?? f.aseguradora,
         aseguradoraNombre: v.compania ?? f.aseguradoraNombre,
         numeroSiniestro: v.numeroSiniestro ?? f.numeroSiniestro,
@@ -519,8 +544,8 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
       // ninguna cita asociada (duplicados tipo "Adrián García"). Guardando
       // la cita primero, en el peor de los casos solo falta la ficha del
       // cliente — nunca falta la cita.
-      let clienteNombre = (form.clienteNombre || "").trim();
-      let telefono = (form.telefono || "").trim();
+      const clienteNombre = (form.clienteNombre || "").trim();
+      const telefono = (form.telefono || "").trim();
       const cortesiaVeh = vehiculos.find((v) => String(v._id) === String(form.cortesiaVehiculo));
       const r = await fetch(`/api/taller/citas${cita ? `/${cita._id}` : ""}`, {
         method: cita ? "PUT" : "POST",
@@ -553,45 +578,9 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
           reasignarCliente: reasignarCliente || undefined,
         }),
       });
-      let datos = await r.json();
+      const datos = await r.json();
       if (!r.ok) throw new Error(datos.error || "No se pudo guardar la cita");
 
-      // Con la cita ya a salvo, se da de alta al cliente si hacía falta y se
-      // enlaza con la cita. Si esto falla (p. ej. teléfono duplicado), la
-      // cita no se pierde: solo falta vincular la ficha del cliente.
-      if (!form.cliente && clienteNombre && telefono) {
-        try {
-          const ra = await fetch("/api/clientes/rapido", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              nombre: clienteNombre,
-              telefono,
-              email: form.email?.trim() || undefined,
-              nif: form.nif?.trim() || undefined,
-              provincia: form.provincia?.trim() || undefined,
-              calle: form.direccion?.trim() || undefined,
-              exigirTelefono: true,
-            }),
-          });
-          const da = await ra.json();
-          if (!ra.ok || !da?._id) throw new Error(da?.error || "No se pudo dar de alta el cliente");
-          invalidarClientesLigeros();
-          setClientes((l) => [da, ...l]);
-          const rv = await fetch(`/api/taller/citas/${datos._id}`, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ cliente: da._id, clienteNombre: da.nombre, telefono: da.telefono ?? telefono }),
-          });
-          if (rv.ok) datos = await rv.json();
-        } catch (eCliente) {
-          // Se avisa (antes se callaba sin más): la cita ya está guardada,
-          // pero el cliente se queda sin ficha propia hasta corregirlo.
-          alert(
-            `La cita se ha guardado, pero no se ha podido dar de alta la ficha del cliente (${eCliente.message}). Puedes abrir la cita y volver a intentarlo, o dar de alta al cliente a mano.`
-          );
-        }
-      }
       // Cita nueva con peritación elegida: se adjunta justo después de crearla.
       if (!cita && adjuntoPendiente) {
         try {
@@ -767,10 +756,10 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
   }
 
   async function borrar() {
-    if (!window.confirm("¿Borrar esta cita?")) return;
+    if (!window.confirm("¿Archivar esta cita? Se conserva en el historial, con sus adjuntos y vínculos; deja de aparecer en la agenda habitual.")) return;
     const r = await fetch(`/api/taller/citas/${cita._id}`, { method: "DELETE" });
     if (r.ok) onGuardada();
-    else alert("No se pudo borrar");
+    else alert((await r.json()).error || "No se pudo archivar la cita");
   }
 
   // Cierre protegido: ni Escape ni un clic fuera cierran la cita si hay datos
@@ -909,25 +898,26 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
                 opciones={clientes}
                 valorId={form.cliente}
                 valorTexto={form.clienteNombre}
-                onTexto={(t) => setForm((f) => ({ ...f, clienteNombre: t, cliente: "" }))}
+                onTexto={escribirCliente}
                 onElegir={elegirCliente}
-                placeholder="Escribe nombre, teléfono o NIF…"
+                priorizarCodigo
+                placeholder="Escribe código de cliente, nombre, teléfono o NIF…"
               />
+              {fichaCliente?.codigo && <p className="text-xs text-slate-500 mt-1">Ficha vinculada: {fichaCliente.codigo}</p>}
             </div>
             <div>
               <label className="text-sm text-slate-400 block mb-1">
-                {form.cliente ? "Nombre del cliente" : form.tipo === "peritaje" ? "Nombre del cliente (opcional)" : "Nombre del cliente *"}
+                Nombre del cliente
               </label>
               <input
                 className={campo}
                 value={form.clienteNombre}
-                onChange={(e) => setForm((f) => ({ ...f, clienteNombre: e.target.value, cliente: "" }))}
+                onChange={(e) => escribirCliente(e.target.value)}
                 placeholder={form.cliente ? "Cliente seleccionado de la cartera" : "Nombre completo"}
-                required={!form.cliente && form.tipo !== "peritaje"}
               />
-              {!form.cliente && form.clienteNombre.trim() && (
+              {!form.cliente && (
                 <p className="text-[11px] text-teal-400 mt-1">
-                  Cliente nuevo: se dará de alta al guardar si hay teléfono.
+                  Cliente pendiente de identificar. Guarda la cita sin crear ficha. Cuando tengas el NIF, busca una ficha existente o da de alta al cliente en Clientes y selecciónalo aquí.
                 </p>
               )}
             </div>
@@ -937,7 +927,7 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
                 className={campo}
                 value={form.telefono}
                 onChange={(e) => actualizar("telefono", e.target.value)}
-                placeholder="Obligatorio para dar de alta a un cliente nuevo"
+                placeholder="Teléfono de contacto (opcional)"
               />
             </div>
             <div>
@@ -951,49 +941,19 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
               />
             </div>
             <div>
-              <label className="text-sm text-slate-400 block mb-1">CIF / NIF</label>
+              <label htmlFor="nif-cita" className="text-sm text-slate-400 block mb-1">CIF / NIF {nifFicha ? "de la ficha" : "de la cita (opcional)"}</label>
               <input
+                id="nif-cita"
                 className={campo}
-                value={form.nif}
+                value={nifFicha || form.nif}
+                readOnly={Boolean(nifFicha)}
                 onChange={(e) => actualizar("nif", e.target.value.toUpperCase())}
-                placeholder="Evita duplicados si ya existe"
+                placeholder="Sin CIF/NIF"
               />
+              <p className="text-[11px] text-slate-500 mt-1">
+                {nifFicha ? "Para corregirlo, edita la ficha en Clientes." : "Se guarda en esta cita. Para completar la ficha, hazlo desde Clientes."}
+              </p>
             </div>
-            {!form.cliente && (
-              <div>
-                <label className="text-sm text-slate-400 block mb-1">
-                  Dirección
-                  <span className="ml-1 text-xs font-normal text-slate-500">(se guarda en la ficha del cliente nuevo)</span>
-                </label>
-                <input
-                  className={campo}
-                  value={form.direccion ?? ""}
-                  onChange={(e) => actualizar("direccion", e.target.value)}
-                  placeholder="Calle, número, piso…"
-                />
-              </div>
-            )}
-            {!form.cliente && (
-              <div>
-                <label className="text-sm text-slate-400 block mb-1">
-                  Provincia
-                  <span className="ml-1 text-xs font-normal text-slate-500">(se guarda en la ficha del cliente nuevo)</span>
-                </label>
-                <input
-                  className={campo}
-                  value={form.provincia ?? ""}
-                  onChange={(e) => actualizar("provincia", e.target.value)}
-                  placeholder="P. ej. Málaga"
-                  list="provincias-cita-taller"
-                />
-                <datalist id="provincias-cita-taller">
-                  {PROVINCIAS_ES.map((p) => (
-                    <option key={p} value={p} />
-                  ))}
-                </datalist>
-              </div>
-            )}
-
             {duplicados.length > 0 && (
               <div className="sm:col-span-2 rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
                 <p className="text-sm font-semibold text-amber-800">
@@ -1021,7 +981,7 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
                   </div>
                 ))}
                 <p className="text-xs text-amber-700">
-                  Si ninguno es el correcto, continúa escribiendo y se creará uno nuevo al guardar.
+                  Si ninguno corresponde, guarda la cita como pendiente de identificar. No se creará otra ficha.
                 </p>
               </div>
             )}
@@ -1051,7 +1011,26 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
           </div>
 
           {/* Aviso de reasignación si la matrícula pertenece a otro cliente */}
-          {conflictoVehiculo && (
+          {historialContacto?.error && (
+            <p className="text-sm text-amber-700" role="status">No se pudo consultar el historial de esta matrícula.</p>
+          )}
+          {historialContacto?.contactos?.length > 0 && (
+            <div className="rounded border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
+              <p>Contactos de citas anteriores para {matriculaContacto}. Confirma que se trata de la misma persona. Esto no crea ni vincula una ficha de cliente.</p>
+              {historialContacto.contactos.map((contacto) => (
+                <button key={contacto._id} type="button" onClick={() => reutilizarContacto(contacto)} className="mt-2 block font-bold underline">
+                  Usar contacto: {contacto.nombre}{contacto.telefono ? ` · ${contacto.telefono}` : ""}
+                </button>
+              ))}
+            </div>
+          )}
+          {titularSugerido && !form.cliente && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              La ficha {titularSugerido.codigo || titularSugerido.nombre} figura como titular de esta matrícula. Úsala solo si corresponde a esta cita.
+              <button type="button" onClick={() => elegirCliente(titularSugerido)} className="ml-2 font-bold underline">Usar ficha de la matrícula</button>
+            </div>
+          )}
+          {conflictoVehiculo && form.cliente && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
               <p className="text-sm text-amber-800">
                 <b>Atención:</b> la matrícula <b>{conflictoVehiculo.matricula}</b> está actualmente asignada al cliente{' '}
@@ -1364,7 +1343,7 @@ export default function CitaModal({ cita, fechaInicial, tipoInicial, onCerrar, o
             <div className="flex items-center gap-4">
               {cita && (
                 <button type="button" onClick={borrar} className="text-sm text-rose-400 hover:underline">
-                  Borrar
+                  Archivar
                 </button>
               )}
             </div>

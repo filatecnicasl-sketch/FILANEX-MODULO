@@ -53,6 +53,12 @@ export default function AyudaEnergiaPage() {
         </Seccion>
 
         <Seccion titulo="Suministros (Energía → Suministros)">
+          <p>
+            En <K>Nuevo suministro</K>, pulsa <K>Leer factura (IA)</K> para cargar un PDF, foto o captura.
+            Revisa lo leído antes de guardar: puedes vincular fichas existentes o dar de alta al titular
+            y a la comercializadora emisora. Los datos de la emisora que no figuren en la factura se dejan en blanco.
+            Si no tienes la factura, puedes rellenar el formulario a mano.
+          </p>
           <Paso n={1}>
             Pulsa <K>Nuevo suministro</K> y escribe el <b>CUPS</b> (22 caracteres: ES + 20; el programa lo
             normaliza solo: mayúsculas y sin espacios). Elige si es de <b>luz o gas</b>.
@@ -66,6 +72,11 @@ export default function AyudaEnergiaPage() {
             la <b>tarifa</b> (2.0TD, 3.0TD… o el peaje de gas), la <b>potencia</b> en kW y el
             <b> consumo anual</b> en kWh: son los datos con los que se hace el estudio de ahorro.
           </Paso>
+          <p>
+            La columna <b>Potencia contratada</b> muestra los kW de cada periodo: P1 (punta) y P2
+            (valle) en 2.0TD, o P1 a P6 en 3.0TD y 6.xTD. Al importar una factura, revisa los kW de
+            cada periodo y completa los que no se hayan leído antes de confirmar.
+          </p>
           <p>
             Rellena también la <b>fecha de alta</b> en la comercializadora y el <b>fin del contrato</b>:
             de ahí salen los avisos de la agenda. Si al guardar la fecha de alta es anterior a hoy
@@ -130,6 +141,21 @@ export default function AyudaEnergiaPage() {
             y el programa lee solo la situación actual —comercializadora, tarifa, consumo anual,
             potencias y el <b>coste anual</b> (anualiza el importe de la factura con los días que
             cubre)—. Revisa lo leído, elige tu propuesta a la derecha y a guardar.
+          </p>
+          <p>
+            Si la factura identifica al titular con un NIF/CIF válido, la importación propone su
+            ficha existente o el alta con nombre y dirección del titular. Revisa los campos y confirma:
+            al guardar el suministro se vincula la ficha sin volver a escribir los datos.
+          </p>
+          <p>
+            En <K>Suministros</K>, revisa la factura de luz y corrige el desglose antes de confirmar:
+            potencia y energía por periodo, coste de red si viene separado, reactiva, excesos,
+            impuesto eléctrico, alquiler e IVA. Los datos ausentes quedan en blanco. El desglose
+            guardado se consulta en la ficha y al abrir un estudio de ese suministro. Es una
+            referencia del periodo facturado. Para 3.0TD y 6.xTD, Estudios permite introducir los
+            precios de la oferta por periodo, indicar cómo cobra la red y completar cargos e
+            impuestos. Calcula el coste de los mismos días, no el ahorro anual; sin oferta completa
+            no muestra ahorro.
           </p>
           <p>
             También puedes abrir el estudio desde la ficha del suministro: el botón de la balanza lo

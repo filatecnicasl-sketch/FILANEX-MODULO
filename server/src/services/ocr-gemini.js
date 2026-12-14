@@ -1,3 +1,4 @@
+import { CAMPOS_FACTURA, LINEAS_FACTURA } from "./factura-luz-detalle.js";
 import { generarJsonGemini, MODELOS_CALIDAD, MODELOS_RAPIDOS } from "./gemini.js";
 import { prepararParaOcr } from "./imagen-ocr.js";
 import { revisarTicket, revisarDocumentoCompra, revisarValoracion, revisarFacturaEnergia, revisarCampanaPrecios, revisarAutofactura } from "./validar-ocr.js";
@@ -358,6 +359,11 @@ const esquemaFacturaEnergia = {
       properties: {
         nombre: { type: "STRING" },
         nif: { type: "STRING" },
+        calle: { type: "STRING" },
+        cp: { type: "STRING" },
+        ciudad: { type: "STRING" },
+        telefono: { type: "STRING" },
+        email: { type: "STRING" },
       },
       required: ["nombre"],
     },
@@ -373,9 +379,53 @@ const esquemaFacturaEnergia = {
     },
     tarifa: { type: "STRING", description: "Tarifa de acceso (2.0TD, 3.0TD...) o peaje de gas (3.1, 3.2, 3.3, 3.4)" },
     potenciaPunta: { type: "NUMBER", description: "Potencia contratada en punta/franja 1, en kW (solo luz)" },
-    potenciaValle: { type: "NUMBER", description: "Potencia contratada en valle/franja 2, en kW (solo luz)" },
+    potenciaValle: { type: "NUMBER", description: "Potencia contratada valle o P2, en kW (solo tarifas de dos periodos de potencia)" },
+    potenciasPorPeriodo: {
+      type: "ARRAY",
+      description: "Potencias contratadas en kW en tarifas eléctricas de seis periodos (p. ej. 3.0TD o 6.1TD)",
+      items: {
+        type: "OBJECT",
+        properties: {
+          periodo: { type: "STRING", enum: ["P1", "P2", "P3", "P4", "P5", "P6"] },
+          kw: { type: "NUMBER", description: "Potencia contratada en kW para ese periodo" },
+        },
+        required: ["periodo", "kw"],
+      },
+    },
     consumoPeriodo: { type: "NUMBER", description: "Consumo facturado en el periodo, en kWh" },
-    diasPeriodo: { type: "NUMBER", description: "Días que cubre la factura" },
+    diasPeriodo: { type: "INTEGER", description: "Número de días del periodo de facturación completo, si está impreso" },
+    preciosEnergia: {
+      type: "ARRAY",
+      description: "Precios unitarios del término variable de energía facturado, en EUR/kWh",
+      items: {
+        type: "OBJECT",
+        properties: {
+          tramo: { type: "STRING", description: "Tramo o etiqueta impresa; 'Único' si hay una sola tarifa sin tramos" },
+          precio: { type: "NUMBER", description: "Precio unitario en EUR/kWh" },
+        },
+        required: ["tramo", "precio"],
+      },
+    },
+    facturaDetalle: {
+      type: "OBJECT",
+      description: "Desglose de la factura eléctrica. Omite campos no impresos.",
+      properties: {
+        ...Object.fromEntries(Object.entries(CAMPOS_FACTURA).map(([campo, description]) => [campo, { type: "NUMBER", description }])),
+        ...Object.fromEntries(Object.entries(LINEAS_FACTURA).map(([seccion, campos]) => [seccion, {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              tramo: { type: "STRING", description: "Periodo impreso P1–P6 (o su nombre), con subperiodo si cambia el precio; para otros, concepto impreso" },
+              importe: { type: "NUMBER", description: "Importe impreso de la línea, en euros, con su signo" },
+              ...Object.fromEntries(Object.entries(campos).map(([campo, description]) => [campo, { type: campo === "dias" ? "INTEGER" : "NUMBER", description }])),
+            },
+            required: ["tramo"],
+          },
+        }])),
+      },
+    },
+    importeTerminoEnergia: { type: "NUMBER", description: "Subtotal facturado en euros por el consumo de energía, sin impuestos" },
     consumoAnual: { type: "NUMBER", description: "Consumo anual en kWh si la factura lo indica; si no, se estima" },
     periodoDesde: { type: "STRING", description: "Inicio del periodo facturado, YYYY-MM-DD" },
     periodoHasta: { type: "STRING", description: "Fin del periodo facturado, YYYY-MM-DD" },
@@ -390,11 +440,15 @@ Reglas:
 - cups: el código CUPS completo, SIN espacios ni guiones, en mayúsculas (empieza por ES y suele tener 20-22 caracteres). Es el dato más importante: verifícalo carácter a carácter.
 - tipo: "luz" si es una factura de electricidad (habrá potencia en kW, tarifa 2.0TD/3.0TD...); "gas" si es de gas natural (peaje 3.1-3.4, consumo en kWh de gas).
 - titular: el CLIENTE al que va dirigida la factura (nombre y NIF tal como aparecen, normalmente arriba o en "Titular"/"Cliente"). NO lo confundas con la comercializadora emisora.
-- comercializadora: la empresa que EMITE la factura y cobra (membrete: Iberdrola, Endesa, Naturgy, Repsol, Holaluz, Podo, Factor Energía...).
-- direccionSuministro: la dirección del inmueble donde está el contador ("Dirección del suministro", "Punto de suministro", "Dirección de envío"). Si solo aparece una dirección, ponla en los dos sitios.
+- comercializadora: la empresa que EMITE la factura y cobra. Usa el nombre o marca impresa para identificarla. Busca su NIF/CIF y, si están impresos, su domicilio, código postal, localidad, teléfono y correo en la cabecera o el pie legal (también en márgenes verticales). Si hay varios contactos, usa prioritariamente «ATENCIÓN AL CLIENTE / RECLAMACIONES»; no uses el teléfono de averías de la distribuidora ni un contacto exclusivo de protección de datos. No copies datos del titular, la distribuidora ni el banco. Omite cualquier dato ilegible o ausente.
+- direccionSuministro: la dirección del inmueble donde está el contador ("Dirección del suministro", "Punto de suministro", "Dirección de envío"). No copies la dirección del contador a titular salvo que el documento la identifique también como su dirección. En titular registra solo la dirección fiscal, postal o de facturación claramente atribuida al titular; si no figura, deja esos campos vacíos.
 - tarifa: la tarifa de acceso de luz (2.0TD, 3.0TD, 6.1TD...) o el peaje de gas (3.1, 3.2, 3.3, 3.4).
-- potenciaPunta/potenciaValle: solo en luz: los kW contratados por franja. En 2.0TD suele haber una sola potencia: ponla en las dos.
-- consumoPeriodo: los kWh consumidos en el periodo de esta factura. diasPeriodo: los días que cubre.
+- Potencia contratada: busca los kW contratados en los datos del contrato o el desglose del término de potencia, no la potencia máxima demandada ni los precios en €/kW·día. Para 2.0TD, usa potenciaPunta (P1) y potenciaValle (P2); repite el valor solo si el documento indica que es común a ambos. En 3.0TD, 6.xTD o si aparecen más de dos periodos de potencia, usa potenciasPorPeriodo con la etiqueta P1–P6 exacta de cada valor. Si falta un periodo, omítelo: no desplaces valores ni rellenes huecos. No devuelvas potencias para gas.
+- consumoPeriodo: los kWh consumidos en el periodo de esta factura. diasPeriodo: el número de días impreso para el periodo completo; no uses los días de un subperiodo ni los del plazo de pago. Si no está impreso, omite diasPeriodo, pero extrae ambas fechas de facturación si figuran.
+- Busca el desglose en todas las páginas. preciosEnergia: toma el precio unitario del consumo facturado en €/kWh. Conserva decimales y tramos (P1–P6, punta/llano/valle) o cambios de precio entre subperiodos; usa «Único» solo si hay un precio sin tramos. Convierte céntimos a euros si procede. No uses el precio de potencia (€/kW·día), la cuota fija de gas ni el total de factura dividido por kWh. No inventes precios ni sumes componentes unitarios que no estén consolidados en la factura.
+- importeTerminoEnergia: lee el subtotal de energía consumida (término variable, antes de impuestos, sin potencia, cuota fija, alquiler ni servicios). Si no hay subtotal, suma solo los importes en euros de las líneas de consumo cuando el desglose esté completo y sea inequívoco. Si no se puede identificar, omítelo.
+- Para luz, extrae facturaDetalle en secciones: potencia (kW facturados, días de cada línea, €/kW·día e importe), energia (kWh, €/kWh e importe), red (solo si el coste de red se factura aparte; no lo dupliques si ya está incluido en energía). Mantén todos los decimales, las etiquetas de periodo y las líneas repetidas de distintos subperiodos; no añadas P1–P6 que no se facturen. No uses las lecturas de contador o líneas meramente informativas como cargos adicionales.
+- Lee por separado los subtotales, reactiva, excesos, base, porcentaje e importe del impuesto eléctrico, alquiler, base imponible, IVA y total. En facturaDetalle.otrosCargos incluye solo cargos o descuentos distintos de los conceptos anteriores que formen parte de la base, respetando su signo; usa exactamente la propiedad otrosCargos, no otros. No copies subtotales como si fueran líneas. Omite todo dato que falte o no se pueda leer; no infieras un cero ni un precio dividiendo importes. No rellenes facturaDetalle para gas.
 - consumoAnual: el consumo anual en kWh si la factura lo muestra ("consumo anual estimado", histórico); si no aparece, estímalo: consumoPeriodo × 365 / diasPeriodo.
 - importeTotal: el total a pagar en euros, numérico.
 - Fechas en YYYY-MM-DD.
@@ -403,8 +457,31 @@ Reglas:
 
 // Lee una factura de luz o gas y devuelve los datos del suministro listos
 // para el modal de verificación (nada se crea sin confirmación del usuario).
+// La lectura confunde a veces la letra O con el cero (y la I con el 1) en el CUPS.
+// Estructura: ES + 16 dígitos + 2 letras de control (+ 1 dígito y 1 letra de frontera).
+export function corregirCupsLeido(cups) {
+  const limpio = String(cups ?? "").replace(/[\s-]/g, "").toUpperCase();
+  if (!/^ES[0-9A-Z]{18}([0-9A-Z]{2})?$/.test(limpio)) return cups;
+  const aDigito = (c) => (c === "O" ? "0" : c === "I" ? "1" : c);
+  const aLetra = (c) => (c === "0" ? "O" : c === "1" ? "I" : c);
+  const cuerpo = [...limpio];
+  for (let i = 2; i < 18; i++) cuerpo[i] = aDigito(cuerpo[i]);
+  for (let i = 18; i < 20; i++) cuerpo[i] = aLetra(cuerpo[i]);
+  if (cuerpo.length === 22) {
+    cuerpo[20] = aDigito(cuerpo[20]);
+    cuerpo[21] = aLetra(cuerpo[21]);
+  }
+  return cuerpo.join("");
+}
+
 export async function extraerFacturaEnergia(fichero) {
-  return generarJson(fichero, PROMPT_ENERGIA, esquemaFacturaEnergia, revisarFacturaEnergia);
+  const resultado = await generarJson(fichero, PROMPT_ENERGIA, esquemaFacturaEnergia, revisarFacturaEnergia);
+  if (resultado?.cups) resultado.cups = corregirCupsLeido(resultado.cups);
+  const detalle = resultado?.facturaDetalle;
+  if (detalle && !Array.isArray(detalle.otrosCargos) && Array.isArray(detalle.otros)) {
+    detalle.otrosCargos = detalle.otros;
+  }
+  return resultado;
 }
 
 // --- Campañas de precios de comercializadoras ---

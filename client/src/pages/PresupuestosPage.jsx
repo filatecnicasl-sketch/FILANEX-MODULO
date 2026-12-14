@@ -41,8 +41,9 @@ export default function PresupuestosPage() {
   }, [presupuestos, params, setParams]);
 
   // Filtra por todos los campos visibles de la tabla.
+  const seleccionado = params.get("seleccionar");
   const filtrada = presupuestos.filter((p) =>
-    coincideBusqueda(
+    (!seleccionado || p._id === seleccionado) && coincideBusqueda(
       q,
       p.serieNumero,
       p.cliente?.nombre,
@@ -121,6 +122,7 @@ export default function PresupuestosPage() {
       </CabeceraPagina>
 
       {error && <p className="text-sm text-red-400 mb-4">{error}</p>}
+      {seleccionado && <button type="button" className="btn-secondary mb-3" onClick={() => { const nuevos = new URLSearchParams(params); nuevos.delete("seleccionar"); setParams(nuevos); }}>Ver todos los presupuestos</button>}
 
       {mostrarForm && (
         <FormDocumento

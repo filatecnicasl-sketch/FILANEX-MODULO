@@ -6,6 +6,7 @@ import { asegurarSeries, consultarSeriesNumeracion } from "../services/numeracio
 import { METODOS_PAGO_DEFECTO } from "../services/metodos-pago.js";
 import { contextoTrasSubida } from "../middleware/empresa.js";
 import { requiereRol } from "../middleware/auth.js";
+import { tieneRestricciones, empresaParaRestringido } from "../config/permisos.js";
 import { uploadMemoria, guardarSubida, borrarSubida } from "../middleware/upload.js";
 
 const router = Router();
@@ -42,7 +43,21 @@ router.get("/", async (req, res, next) => {
     } catch {
       obj.demo = false;
     }
-    res.json(obj);
+    // Un usuario con secciones limitadas solo recibe los datos básicos:
+    // nada de IBAN, correo, certificado ni configuración fiscal.
+    res.json(tieneRestricciones(req.usuario) ? empresaParaRestringido(obj) : obj);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/series", async (req, res, next) => {
+  try {
+    const empresa = await Empresa.findOne();
+    if (!empresa) return res.status(404).json({ error: "No hay empresa configurada" });
+    const obj = empresa.toObject();
+    asegurarMetodosPago(obj);
+    res.json({ ...await consultarSeriesNumeracion(obj), metodosPago: obj.metodosPago });
   } catch (err) {
     next(err);
   }

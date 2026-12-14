@@ -770,6 +770,7 @@ router.delete("/:id", async (req, res, next) => {
     if (await ejercicioCerrado(anoDel)) {
       return res.status(409).json({ error: errorEjercicioCerrado(anoDel) });
     }
+    if (fc.trabajoCarpinteria) return res.status(409).json({ error: "La factura está vinculada a un trabajo de carpintería. Desvincúlala primero desde ese trabajo." });
     if (fc.estado === "validada" && !fc.albaranes?.length) {
       // El stock entró con esta factura: se devuelve. Si vino de albaranes,
       // el stock es de los albaranes y no hay que tocarlo.
@@ -781,6 +782,7 @@ router.delete("/:id", async (req, res, next) => {
         { estado: "confirmado", $unset: { facturaCompra: "" } }
       );
     }
+    if (fc.trabajoCarpinteria) return res.status(409).json({ error: "La factura está vinculada a un trabajo de carpintería. Desvincúlala primero desde ese trabajo." });
     await fc.deleteOne();
     res.json({ ok: true });
   } catch (err) {

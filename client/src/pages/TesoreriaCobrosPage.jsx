@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import CabeceraPagina from "../components/CabeceraPagina.jsx";
 import { Avatar, euros } from "../components/ui.jsx";
+import { payloadToken } from "../lib/sesion.js";
 
 const fmtFecha = (f) => (f ? new Date(f).toLocaleDateString("es-ES") : "—");
 // Vencimiento por defecto: fecha de expedición + 30 días (como la referencia).
@@ -169,6 +170,17 @@ export default function TesoreriaCobrosPage() {
   const [cobroForm, setCobroForm] = useState(null); // {id, importe, metodo}
   const [vista, setVista] = useState("lista"); // "lista" | "cliente"
   const [error, setError] = useState(null);
+  const sesion = payloadToken();
+  const clavePendiente = sesion?.sub && (sesion.db || sesion.t) ? `filanex-cobro-pendiente:${sesion.db || sesion.t}:${sesion.sub}` : null;
+  const [pendienteConfirmacion, setPendienteConfirmacion] = useState(() => {
+    try {
+      return clavePendiente ? JSON.parse(sessionStorage.getItem(clavePendiente)) : null;
+    } catch {
+      return null;
+    }
+  });
+  const operacionCobro = useRef(pendienteConfirmacion);
+  const enviandoCobro = useRef(false);
 
   async function cargar() {
     try {
@@ -193,26 +205,71 @@ export default function TesoreriaCobrosPage() {
     setSeleccion((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
   }
 
+  async function enviarCobro(operacion) {
+    if (enviandoCobro.current) return;
+    if (!clavePendiente || operacion.ambito !== clavePendiente) {
+      setError("No se puede confirmar el cobro en esta sesión. Comprueba la factura antes de continuar.");
+      return;
+    }
+    enviandoCobro.current = true;
+    setError(null);
+    try {
+      const r = await fetch(`/api/facturas-venta/${operacion.id}/cobros`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Idem-Key": operacion.clave },
+        body: operacion.cuerpo,
+      });
+      if (r.ok) {
+        sessionStorage.removeItem(clavePendiente);
+        operacionCobro.current = null;
+        setPendienteConfirmacion(null);
+        await cargar();
+      } else {
+        setError((await r.json()).error ?? "No se pudo registrar el cobro.");
+      }
+    } catch {
+      setError("No se pudo confirmar el cobro. Puedes reintentarlo con los mismos datos; antes de cerrar la pestaña comprueba la factura.");
+    } finally {
+      enviandoCobro.current = false;
+    }
+  }
+
   async function registrarCobro(f) {
     const importe = Number(cobroForm?.importe ?? 0);
-    if (!(importe > 0)) return;
-    setError(null);
-    const r = await fetch(`/api/facturas-venta/${f._id}/cobros`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        importe,
-        metodo: cobroForm.metodo ?? "transferencia",
-        // Fecha real del cobro (por defecto hoy); y referencia opcional.
-        ...(cobroForm.fecha ? { fecha: cobroForm.fecha } : {}),
-        ...(cobroForm.notas?.trim() ? { notas: cobroForm.notas.trim() } : {}),
-      }),
+    if (!(importe > 0) || enviandoCobro.current) return;
+    const cuerpo = JSON.stringify({
+      importe,
+      metodo: cobroForm.metodo ?? "transferencia",
+      ...(cobroForm.fecha ? { fecha: cobroForm.fecha } : {}),
+      ...(cobroForm.notas?.trim() ? { notas: cobroForm.notas.trim() } : {}),
     });
-    if (r.ok) await cargar();
-    else setError((await r.json()).error);
+    if (operacionCobro.current && (operacionCobro.current.id !== f._id || operacionCobro.current.cuerpo !== cuerpo)) {
+      setError("No se pudo confirmar el cobro anterior. Comprueba la factura antes de registrar otro cobro.");
+      return;
+    }
+    if (!operacionCobro.current) {
+      if (!clavePendiente) {
+        setError("No se puede registrar el cobro de forma segura en esta sesión.");
+        return;
+      }
+      const operacion = { id: f._id, numero: f.serieNumero, cuerpo, clave: crypto.randomUUID(), ambito: clavePendiente };
+      try {
+        sessionStorage.setItem(clavePendiente, JSON.stringify(operacion));
+      } catch {
+        setError("No se puede guardar la referencia del cobro en esta pestaña. No se ha enviado el cobro.");
+        return;
+      }
+      operacionCobro.current = operacion;
+      setPendienteConfirmacion(operacion);
+    }
+    await enviarCobro(operacionCobro.current);
   }
 
   async function generarRemesa() {
+    if (operacionCobro.current) {
+      setError("Confirma el cobro pendiente antes de generar una remesa.");
+      return;
+    }
     if (!fechaCargo) {
       setError("Indica la fecha de cargo de la remesa.");
       return;
@@ -273,6 +330,12 @@ export default function TesoreriaCobrosPage() {
         <p className="mb-4 text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-2.5">
           {error}
         </p>
+      )}
+      {pendienteConfirmacion && (
+        <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <p>Hay un cobro de la factura {pendienteConfirmacion.numero || "seleccionada"} pendiente de confirmar. Si se interrumpió la conexión, vuelve a intentarlo antes de registrar otro cobro.</p>
+          <button type="button" className="btn-secondary mt-2" onClick={() => enviarCobro(pendienteConfirmacion)}>Reintentar el cobro pendiente</button>
+        </div>
       )}
 
       {/* Tarjetas KPI */}

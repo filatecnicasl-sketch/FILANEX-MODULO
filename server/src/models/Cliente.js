@@ -1,5 +1,7 @@
 import { Schema } from "mongoose";
 import { modeloTenant } from "./tenant.js";
+import { protegerIdentidadCliente } from "../services/identidadCliente.js";
+import { impedirBorradoFisico } from "../services/referenciasEntidad.js";
 
 const clienteSchema = new Schema(
   {
@@ -59,5 +61,8 @@ const clienteSchema = new Schema(
 
 // Índice de texto para búsquedas por nombre, NIF o código.
 clienteSchema.index({ nombre: "text", nif: "text", codigo: "text" });
+
+protegerIdentidadCliente(clienteSchema);
+impedirBorradoFisico(clienteSchema);
 
 export default modeloTenant("Cliente", clienteSchema);

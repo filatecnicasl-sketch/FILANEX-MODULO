@@ -4,7 +4,7 @@ import Layout from "./components/Layout.jsx";
 import LoginPage from "./pages/LoginPage.jsx";
 import LegalPage from "./pages/LegalPage.jsx";
 import SetupWizard from "./pages/SetupWizard.jsx";
-import { obtenerToken } from "./lib/sesion.js";
+import { demoEnergia, obtenerToken } from "./lib/sesion.js";
 import VentasPage from "./pages/VentasPage.jsx";
 import AutofacturasPage from "./pages/AutofacturasPage.jsx";
 import PresupuestosPage from "./pages/PresupuestosPage.jsx";
@@ -36,6 +36,7 @@ import UsuariosPage from "./pages/UsuariosPage.jsx";
 import ActividadPage from "./pages/ActividadPage.jsx";
 import FormatosPage from "./pages/FormatosPage.jsx";
 import AgendaPage from "./pages/AgendaPage.jsx";
+import CarpinteriaPage from "./pages/CarpinteriaPage.jsx";
 import TallerPanelPage from "./pages/taller/TallerPanelPage.jsx";
 import TallerVehiculosPage from "./pages/taller/TallerVehiculosPage.jsx";
 import TallerOrdenesPage from "./pages/taller/TallerOrdenesPage.jsx";
@@ -53,6 +54,7 @@ import AyudaTelefoniaPage from "./pages/ayuda/AyudaTelefoniaPage.jsx";
 import AyudaServicioPage from "./pages/ayuda/AyudaServicioPage.jsx";
 import AyudaTpvPage from "./pages/ayuda/AyudaTpvPage.jsx";
 import AyudaEnergiaPage from "./pages/ayuda/AyudaEnergiaPage.jsx";
+import AyudaCarpinteriaPage from "./pages/ayuda/AyudaCarpinteriaPage.jsx";
 import EnergiaPage from "./pages/energia/EnergiaPage.jsx";
 import EnergiaSuministrosPage from "./pages/energia/EnergiaSuministrosPage.jsx";
 import EnergiaComercializadorasPage from "./pages/energia/EnergiaComercializadorasPage.jsx";
@@ -88,6 +90,16 @@ import TpvCajaPage from "./pages/tpv/TpvCajaPage.jsx";
 import TpvConfigPage from "./pages/tpv/TpvConfigPage.jsx";
 import CierreEjercicioPage from "./pages/CierreEjercicioPage.jsx";
 import { obtenerInicioDispositivo } from "./lib/preferenciaInicio.js";
+import { cargarPermisos, usePermisos } from "./lib/usePermisos.js";
+import { puedeVerRuta, primeraRutaPermitida } from "./lib/permisos.js";
+
+// El terminal TPV va fuera del Layout: aquí se aplica el mismo permiso.
+function SoloConPermiso({ ruta, children }) {
+  const permisos = usePermisos();
+  if (permisos === undefined) return null;
+  if (!puedeVerRuta(permisos, ruta)) return <Navigate to={primeraRutaPermitida(permisos)} replace />;
+  return children;
+}
 
 // Cada clave de inicio corresponde a una ruta real de la aplicación.
 const RUTAS_INICIO = {
@@ -101,17 +113,19 @@ const RUTAS_INICIO = {
 function InicioRedirect() {
   const [destino, setDestino] = useState(null);
   useEffect(() => {
-    fetch("/api/empresa")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((e) => {
-        const inicio = obtenerInicioDispositivo(e?.moduloInicio ?? "panel");
-        // La agenda siempre está disponible; los módulos solo si están activos.
-        const permitida =
-          RUTAS_INICIO[inicio] &&
-          (inicio === "agenda" || (e?.modulos ?? []).includes(inicio));
-        setDestino(permitida ? RUTAS_INICIO[inicio] : "/tesoreria");
-      })
-      .catch(() => setDestino("/tesoreria"));
+    Promise.all([
+      fetch("/api/empresa").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      cargarPermisos(),
+    ]).then(([e, permisos]) => {
+      const inicio = obtenerInicioDispositivo(e?.moduloInicio ?? "panel");
+      // La agenda siempre está disponible; los módulos solo si están activos.
+      const permitida =
+        RUTAS_INICIO[inicio] &&
+        (inicio === "agenda" || (e?.modulos ?? []).includes(inicio));
+      const elegido = permitida ? RUTAS_INICIO[inicio] : "/tesoreria";
+      // Un usuario con secciones limitadas va a la primera que tenga permitida.
+      setDestino(puedeVerRuta(permisos, elegido) ? elegido : primeraRutaPermitida(permisos, e?.modulos));
+    });
   }, []);
   if (destino === null) {
     return (
@@ -167,9 +181,9 @@ export default function App() {
       <BrowserRouter>
       <Routes>
         {/* Terminal TPV a pantalla completa, fuera del Layout con menú */}
-        <Route path="tpv" element={<TpvTerminalPage />} />
+        <Route path="tpv" element={<SoloConPermiso ruta="/tpv"><TpvTerminalPage /></SoloConPermiso>} />
         <Route element={<Layout />}>
-          <Route index element={<InicioRedirect />} />
+          <Route index element={demoEnergia ? <Navigate to="/energia/suministros" replace /> : <InicioRedirect />} />
           <Route path="tpv/tickets" element={<TpvTicketsPage />} />
           <Route path="tpv/caja" element={<TpvCajaPage />} />
           <Route path="tpv/ajustes" element={<TpvConfigPage />} />
@@ -223,6 +237,7 @@ export default function App() {
           <Route path="inicio" element={<PreferenciasPage />} />
           <Route path="preferencias" element={<Navigate to="/inicio" replace />} />
           <Route path="formatos" element={<FormatosPage />} />
+          <Route path="carpinteria" element={<CarpinteriaPage />} />
           <Route path="taller" element={<TallerPanelPage />} />
           <Route path="taller/agenda" element={<TallerAgendaPage />} />
           <Route path="taller/vehiculos" element={<TallerVehiculosPage />} />
@@ -255,6 +270,7 @@ export default function App() {
           <Route path="ayuda/servicio" element={<AyudaServicioPage />} />
           <Route path="ayuda/tpv" element={<AyudaTpvPage />} />
           <Route path="ayuda/energia" element={<AyudaEnergiaPage />} />
+          <Route path="ayuda/carpinteria" element={<AyudaCarpinteriaPage />} />
           <Route path="ayuda/asesoria" element={<AyudaAsesoriaPage />} />
           <Route path="novedades" element={<NovedadesPage />} />
           <Route path="legal" element={<LegalPage />} />

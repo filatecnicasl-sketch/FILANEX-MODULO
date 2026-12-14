@@ -69,10 +69,10 @@ export default function TallerCortesiaPage() {
   }, []);
 
   async function borrar(p) {
-    if (!window.confirm(`¿Borrar el préstamo de ${p.matricula}?`)) return;
+    if (!window.confirm(`¿Archivar el préstamo de ${p.matricula}? Se conserva su contrato y todo su histórico. Los préstamos activos requieren registrar antes su devolución.`)) return;
     const r = await fetch(`/api/taller/cortesia/${p._id}`, { method: "DELETE" });
     if (r.ok) cargar();
-    else alert("No se pudo borrar");
+    else alert((await r.json()).error || "No se pudo archivar el préstamo");
   }
 
   // Dar de baja un vehículo de la flota de cortesía (propuesta Montiel): si
@@ -84,7 +84,7 @@ export default function TallerCortesiaPage() {
       alert(`${v.matricula} está prestado a ${prestado.clienteNombre}. Registra su devolución antes de darlo de baja.`);
       return;
     }
-    if (!window.confirm(`¿Quitar ${v.matricula} de la flota de cortesía? Se borra el vehículo del programa.`)) return;
+    if (!window.confirm(`¿Archivar ${v.matricula} de la flota de cortesía? Se conservan el vehículo y su historial.`)) return;
     const r = await fetch(`/api/taller/vehiculos/${v._id}`, { method: "DELETE" });
     if (r.ok) cargar();
     else {
@@ -281,7 +281,7 @@ export default function TallerCortesiaPage() {
                           </button>
                         )}
                         <button onClick={() => borrar(p)} className="text-xs text-rose-400 hover:underline">
-                          Borrar
+                          Archivar
                         </button>
                       </td>
                     </tr>
@@ -326,7 +326,7 @@ export default function TallerCortesiaPage() {
       {editando && (
         <ModalPrestamoCortesia
           prestamo={editando}
-          onCerrar={() => setEditando(null)}
+          onCerrar={() => { setEditando(null); cargar(); }}
           onCreado={() => {
             setEditando(null);
             cargar();

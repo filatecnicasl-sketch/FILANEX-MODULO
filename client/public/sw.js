@@ -10,7 +10,7 @@
      offline; el SW no las intercepta.
 */
 
-const VERSION = "filanex-v33";
+const VERSION = "filanex-v34";
 const SHELL = `${VERSION}-shell`;
 const ESTATICOS = `${VERSION}-estaticos`;
 const DATOS = `${VERSION}-datos`;
@@ -189,7 +189,9 @@ async function datos(peticion) {
           ),
         ])
       : await fetch(peticion);
-    if (respuesta.ok) cache.put(peticion, respuesta.clone()).catch(() => {});
+    if (respuesta.ok && !respuesta.headers.get("Cache-Control")?.includes("no-store")) {
+      cache.put(peticion, respuesta.clone()).catch(() => {});
+    }
     return respuesta;
   } catch {
     if (guardada) {
@@ -213,7 +215,7 @@ self.addEventListener("fetch", (evento) => {
   // interviene en lecturas para servir cache cuando no hay red.
   if (peticion.method !== "GET") return;
 
-  if (esExcluida(url, peticion)) return;
+  if (esExcluida(url, peticion) || url.pathname.startsWith("/uploads/")) return;
 
   if (peticion.mode === "navigate") {
     evento.respondWith(navegacion(evento));

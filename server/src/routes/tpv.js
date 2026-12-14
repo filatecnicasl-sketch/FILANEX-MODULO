@@ -580,7 +580,7 @@ ${c.notas ? `<div class="sep"></div><div>Notas: ${esc(c.notas)}</div>` : ""}
 
 // -------------------------------------------------------------- cobrar ---
 
-router.post("/cobrar", serializarRegistro, async (req, res, next) => {
+router.post("/cobrar", serializarRegistro(async (req, res, next) => {
   try {
     const sesion = await CajaSesion.findOne({ estado: "abierta" });
     if (!sesion) {
@@ -659,7 +659,7 @@ router.post("/cobrar", serializarRegistro, async (req, res, next) => {
   } catch (err) {
     next(err);
   }
-});
+}));
 
 // ------------------------------------------------------------- tickets ---
 
@@ -685,7 +685,7 @@ router.get("/tickets", async (req, res, next) => {
 // Sin body → devolución íntegra. Con { lineas: [{ indice, cantidad }] } →
 // devolución parcial: solo esas cantidades; el original pasa a "rectificada"
 // cuando todas sus líneas quedan completamente devueltas.
-router.post("/tickets/:id/devolucion", serializarRegistro, async (req, res, next) => {
+router.post("/tickets/:id/devolucion", serializarRegistro(async (req, res, next) => {
   try {
     const original = await FacturaVenta.findOne({ _id: req.params.id, tipoFactura: "F2" });
     if (!original) return res.status(404).json({ error: "Ticket no encontrado" });
@@ -795,7 +795,7 @@ router.post("/tickets/:id/devolucion", serializarRegistro, async (req, res, next
   } catch (err) {
     next(err);
   }
-});
+}));
 
 // ------------------------------------------------------ tickets en espera ---
 

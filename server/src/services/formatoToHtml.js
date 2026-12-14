@@ -60,6 +60,12 @@ function conSubrayados(html) {
 }
 
 function renderElement(el, formData, signatures, opts) {
+  const flujo = el.fieldKey === "trabajos.motivo" || /\{\{\s*trabajos\.motivo\s*\}\}/.test(el.text ?? "");
+  const contenido = renderContenido(el, formData, signatures, opts);
+  return contenido.replace(/^<(div|img) /, `<$1 data-parte-tipo="${el.type}" data-parte-fuente="${el.fontSize ?? 9}"${flujo ? ' data-parte-flujo="1"' : ""} `);
+}
+
+function renderContenido(el, formData, signatures, opts) {
   const style = `position:absolute;left:${mm(el.x)};top:${mm(el.y)};width:${mm(el.w)};height:${mm(el.h)};`;
   const common = `font-size:${el.fontSize ?? 9}pt;color:${el.color || "#000000"};text-align:${el.align || "left"};`;
   // Efectos opcionales (p. ej. la marca de agua BORRADOR de las facturas).
@@ -104,6 +110,11 @@ function renderElement(el, formData, signatures, opts) {
       src = imagenComoDataUri(src);
       if (!src) return "";
       return `<img src="${src}" style="${style}object-fit:contain;" alt="" />`;
+    }
+
+    case "line": {
+      const horizontal = el.orientation !== "v";
+      return `<div style="${style}display:flex;align-items:center;justify-content:center;"><div style="${horizontal ? "width:100%;border-top" : "height:100%;border-left"}:${el.thickness ?? 1}px solid ${el.color || "#000000"};"></div></div>`;
     }
 
     case "rect": {
@@ -154,7 +165,7 @@ const CLAVES_COLUMNA = {
   materiales: "material",
 };
 
-function claveColumna(col, indice) {
+export function claveColumna(col, indice) {
   if (col.key) return col.key;
   const t = String(col.title ?? "")
     .toLowerCase()
@@ -228,7 +239,7 @@ export function formatoToHtml(template, formData, signatures = {}, opts = {}) {
   `;
 
   return {
-    html: `<div class="hoja-pdf">${elementsHtml}</div>`,
+    html: `<div class="hoja-pdf"${template.tipoDocumento === "parte-taller" ? ' data-parte-pagina="1"' : ""}>${elementsHtml}</div>`,
     css,
     pageSize: template.page.size,
     pageOrientation: template.page.orientation,
@@ -269,7 +280,7 @@ export function resolverPlantillaParaImpresion(template, formData, logoUrl = "")
   return {
     ...template,
     elements: (template.elements ?? []).map((el) => {
-      if (el.type === "text") return { ...el, text: sustituir(el.text, formData) };
+      if (el.type === "text") return { ...el, flujoParte: /\{\{\s*trabajos\.motivo\s*\}\}/.test(el.text ?? ""), text: sustituir(el.text, formData) };
       if (el.type === "image" && el.src === "{{empresa.logo}}") return { ...el, src: logoUrl || "" };
       return el;
     }),

@@ -7,7 +7,8 @@
 import { reglaOffline } from "./rutasOffline.js";
 import { encolar } from "./colaOffline.js";
 
-const CLAVE_TOKEN = "filanex-token";
+export const demoEnergia = import.meta.env?.VITE_DEMO_ENERGIA === "true";
+const CLAVE_TOKEN = demoEnergia ? "filanex-demo-energia-token" : "filanex-token";
 // Copia persistente del token, SOLO para poder abrir la app sin internet.
 // En condiciones normales manda sessionStorage (sesiones independientes por
 // pestaña); la copia se usa únicamente si la pestaña es nueva y no hay red.
@@ -37,7 +38,7 @@ function getLocal() {
 
 export function obtenerToken() {
   const enPestana = getStorage()?.getItem(CLAVE_TOKEN);
-  if (enPestana) return enPestana;
+  if (enPestana || demoEnergia) return enPestana ?? null;
   // Sesión persistente: el usuario marcó "Mantener sesión iniciada"
   // (típico del móvil). Se recupera en cualquier pestaña o apertura de la app.
   const recordada = getLocal()?.getItem(CLAVE_TOKEN_RECORDAR);
@@ -80,6 +81,7 @@ export function esSuperAdmin() {
 
 export function guardarToken(token, recordar = false) {
   getStorage()?.setItem(CLAVE_TOKEN, token);
+  if (demoEnergia) return;
   getLocal()?.setItem(CLAVE_TOKEN_OFFLINE, token);
   if (recordar) {
     getLocal()?.setItem(CLAVE_TOKEN_RECORDAR, token);
@@ -188,15 +190,15 @@ export function instalarFetchConSesion() {
     try {
       const resp = await nativo(recurso, opciones);
       // Sesión caducada o inválida: fuera el token y a la pantalla de login.
-      if (resp.status === 401 && url.startsWith("/api") && !url.startsWith("/api/auth/")) {
-        getStorage()?.removeItem(CLAVE_TOKEN);
-        getLocal()?.removeItem(CLAVE_TOKEN_RECORDAR);
-        location.reload();
+      if (resp.status === 401 && url.startsWith("/api/") && !url.startsWith("/api/auth/") &&
+          token && token === obtenerToken() && opciones.headers?.get("Authorization") === `Bearer ${token}`) {
+        cerrarSesion();
       }
       return resp;
     } catch (error) {
       // Sin red. Los envíos de la propia cola vuelven a fallar hacia arriba;
       // ella ya sabe qué hacer.
+      if (demoEnergia) throw new Error("No se pudo conectar con DemoTotal. Comprueba la conexión e inténtalo de nuevo.");
       if (opciones.__cola || metodo === "GET" || !url.startsWith("/api")) throw error;
 
       const regla = reglaOffline(metodo, url);

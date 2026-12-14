@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { guardarToken } from "../lib/sesion.js";
+import { demoEnergia, guardarToken } from "../lib/sesion.js";
 import { LogoFX } from "../components/icons.jsx";
 
 // Pantalla de acceso. Si la instalación aún no tiene usuarios (primera
@@ -7,7 +7,7 @@ import { LogoFX } from "../components/icons.jsx";
 export default function LoginPage() {
   const [estado, setEstado] = useState(null); // {usuarios, empresa}
   const [modo, setModo] = useState("login"); // login | bootstrap
-  const [form, setForm] = useState({ nombre: "", email: "", password: "", recordar: true });
+  const [form, setForm] = useState({ nombre: "", email: "", password: "", recordar: !demoEnergia });
   const [error, setError] = useState(null);
   const [cargando, setCargando] = useState(false);
 
@@ -54,7 +54,7 @@ export default function LoginPage() {
             <LogoFX size={42} />
           </div>
           <h1 className="text-2xl font-bold text-accent tracking-[0.16em]">FILANEX</h1>
-          <p className="text-sm text-slate-400 mt-1">Facturación VeriFactu</p>
+          <p className="text-sm text-slate-400 mt-1">{demoEnergia ? "DemoTotal · Energía" : "Facturación VeriFactu"}</p>
         </div>
 
         <form onSubmit={entrar} className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl">
@@ -99,7 +99,7 @@ export default function LoginPage() {
             />
           </div>
 
-          {!esBootstrap && (
+          {!demoEnergia && !esBootstrap && (
             <label className="flex items-center gap-2 text-sm text-slate-300 select-none cursor-pointer">
               <input
                 type="checkbox"

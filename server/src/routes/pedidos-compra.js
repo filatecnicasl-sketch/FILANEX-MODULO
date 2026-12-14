@@ -103,6 +103,7 @@ router.post("/:id/pasar-a-albaran", async (req, res, next) => {
       total: pedido.total,
       estado: "confirmado",
       pedido: pedido._id,
+      trabajoCarpinteria: pedido.trabajoCarpinteria,
     });
 
     pedido.estado = "recibido";
@@ -125,8 +126,10 @@ router.post("/:id/pasar-a-albaran", async (req, res, next) => {
 
 router.delete("/:id", async (req, res, next) => {
   try {
-    const pedido = await PedidoCompra.findByIdAndDelete(req.params.id);
+    const pedido = await PedidoCompra.findById(req.params.id);
     if (!pedido) return res.status(404).json({ error: "Pedido no encontrado" });
+    if (pedido.trabajoCarpinteria) return res.status(409).json({ error: "El pedido está vinculado a un trabajo de carpintería. Desvincúlalo primero desde ese trabajo." });
+    await pedido.deleteOne();
     res.json({ ok: true });
   } catch (err) {
     next(err);

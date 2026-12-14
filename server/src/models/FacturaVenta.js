@@ -53,6 +53,14 @@ const facturaVentaSchema = new Schema(
     cajaSesion: { type: Schema.Types.ObjectId, ref: "CajaSesion", index: true, sparse: true },
     fechaExpedicion: { type: Date, default: Date.now, index: true },
     cliente: { type: Schema.Types.ObjectId, ref: "Cliente", required: true, index: true },
+    clienteFiscal: {
+      type: new Schema({
+        nombre: String,
+        nif: String,
+        direccion: { calle: String, cp: String, ciudad: String, provincia: String },
+      }, { _id: false }),
+      default: undefined,
+    },
     // Entrega distinta de la dirección fiscal (viene del presupuesto/albarán).
     direccionEntrega: {
       calle: String,
@@ -96,10 +104,8 @@ const facturaVentaSchema = new Schema(
       default: "venta",
       index: true,
     },
-    // Reserva temporal de emisión: la pone /emitir antes de numerar y firmar
-    // para que un doble clic o un reintento no emitan dos veces el mismo
-    // borrador. Caduca sola a los 2 minutos si el proceso muere a mitad.
     emisionEnCurso: { type: Date, default: null },
+    rectificacionEnCurso: { type: Date, default: null },
     // Si es una rectificativa: factura original que rectifica (importes en negativo).
     rectifica: { type: Schema.Types.ObjectId, ref: "FacturaVenta", index: true },
     vencimiento: Date,
@@ -125,9 +131,10 @@ const facturaVentaSchema = new Schema(
           default: "transferencia",
         },
         notas: String,
-        _id: false,
+        _id: Schema.Types.ObjectId,
       },
     ],
+    operacionesCobro: [{ clave: String, huella: String, _id: false }],
     remesa: { type: Schema.Types.ObjectId, ref: "Remesa" },
     origen: {
       presupuesto: { type: Schema.Types.ObjectId, ref: "Presupuesto" },

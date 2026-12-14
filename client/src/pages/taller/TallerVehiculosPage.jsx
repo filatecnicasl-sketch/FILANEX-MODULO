@@ -4,9 +4,10 @@ import SelectorContacto from "../../components/SelectorContacto.jsx";
 import { Badge, EstadoVacio, InputBusqueda, coincideBusqueda } from "../../components/ui.jsx";
 import { IconImprimir } from "../../components/icons.jsx";
 import { imprimirFicha } from "../../utils/imprimir.js";
-import { cargarClientesLigeros } from "../../lib/clientesLigeros.js";
+import { cargarClientesLigeros, invalidarClientesLigeros } from "../../lib/clientesLigeros.js";
 import { urlApiConSesion } from "../../lib/sesion.js";
-import { fondoSeguro } from "../../lib/cierreProtegido.js";
+import RegistroRecepcion from "./RegistroRecepcion.jsx";
+import { fondoSeguro, useCierreProtegido } from "../../lib/cierreProtegido.js";
 
 const campo = "input w-full";
 const VACIO = { matricula: "", marca: "", modelo: "", bastidor: "", color: "", combustible: "", anio: "", km: "", tipo: "cliente", clienteId: "", clienteNombre: "", notas: "" };
@@ -21,6 +22,9 @@ export default function TallerVehiculosPage() {
   const [form, setForm] = useState(VACIO);
   const [historialDe, setHistorialDe] = useState(null); // vehículo cuyo historial se muestra
   const [q, setQ] = useState("");
+  const [cambioTitular, setCambioTitular] = useState(null);
+  const [incluirArchivados, setIncluirArchivados] = useState(false);
+  const [clientePendiente, setClientePendiente] = useState(false);
 
   // Préstamo activo por vehículo (cortesía prestada o coche del cliente con cortesía).
   const prestamoPorVehiculo = Object.fromEntries(
@@ -28,18 +32,10 @@ export default function TallerVehiculosPage() {
   );
   // Para vehículos de cliente: si su dueño tiene un cortesía activo.
   const cortesiaDelCliente = Object.fromEntries(
-    prestamos.filter((p) => p.estado === "activo" && p.clienteNombre).map((p) => [p.clienteNombre, p])
+    prestamos.filter((p) => p.estado === "activo" && p.cliente).map((p) => [String(p.cliente?._id ?? p.cliente), p])
   );
 
-  // Busca el teléfono por el cliente vinculado y, si el vehículo solo tiene
-  // el nombre (recepción rápida, valoración importada...), por coincidencia
-  // de nombre con la cartera de clientes.
-  const normalizar = (s) => (s ?? "").trim().toLowerCase();
-  const telefonoCliente = (v) =>
-    clientes.find((c) => String(c._id) === String(v.cliente))?.telefono ??
-    (v.clienteNombre
-      ? clientes.find((c) => normalizar(c.nombre) === normalizar(v.clienteNombre))?.telefono
-      : undefined);
+  const telefonoCliente = (v) => clientes.find((c) => String(c._id) === String(v.cliente?._id ?? v.cliente))?.telefono;
 
   // Filtra por todos los campos visibles de la tabla.
   const filtrada = (lista ?? []).filter((v) =>
@@ -59,9 +55,9 @@ export default function TallerVehiculosPage() {
     )
   );
 
-  async function cargar() {
+  async function cargar(archivados = incluirArchivados) {
     try {
-      const r = await fetch("/api/taller/vehiculos");
+      const r = await fetch(`/api/taller/vehiculos${archivados ? "?archivados=1" : ""}`);
       const datos = await r.json();
       if (!r.ok) throw new Error(datos.error || "Error al cargar");
       setLista(datos);
@@ -113,19 +109,21 @@ export default function TallerVehiculosPage() {
 
   async function guardar(e) {
     e.preventDefault();
+    if (clientePendiente) return alert("Termina de crear el cliente con Crear y seleccionar antes de guardar el vehículo.");
+    if (editando && String(editando.cliente?._id ?? editando.cliente ?? "") !== String(form.clienteId)) return alert("Utiliza Vínculo / titular desde el listado para corregir la ficha vinculada o registrar un cambio de propietario. Tus datos siguen en este formulario.");
     const cuerpo = {
       matricula: form.matricula,
-      marca: form.marca || undefined,
-      modelo: form.modelo || undefined,
-      bastidor: form.bastidor || undefined,
-      color: form.color || undefined,
-      combustible: form.combustible || undefined,
-      anio: form.anio ? Number(form.anio) : undefined,
-      km: form.km ? Number(form.km) : undefined,
+      marca: form.marca,
+      modelo: form.modelo,
+      bastidor: form.bastidor,
+      color: form.color,
+      combustible: form.combustible,
+      anio: form.anio === "" ? null : Number(form.anio),
+      km: form.km === "" ? null : Number(form.km),
       tipo: form.tipo,
-      cliente: form.clienteId || undefined,
-      clienteNombre: form.clienteNombre || undefined,
-      notas: form.notas || undefined,
+      cliente: form.clienteId || null,
+      clienteNombre: form.clienteNombre,
+      notas: form.notas,
     };
     const r = await fetch(`/api/taller/vehiculos${editando ? `/${editando._id}` : ""}`, {
       method: editando ? "PUT" : "POST",
@@ -134,22 +132,26 @@ export default function TallerVehiculosPage() {
     });
     const datos = await r.json();
     if (r.ok) {
+      invalidarClientesLigeros();
       setModal(false);
       cargar();
     } else alert(datos.error || "Error al guardar");
   }
 
   async function borrar(v) {
-    if (!window.confirm(`¿Borrar el vehículo ${v.matricula}?`)) return;
+    if (!window.confirm(`¿Archivar el vehículo ${v.matricula}? Se conservarán su ficha y todo su historial.`)) return;
     const r = await fetch(`/api/taller/vehiculos/${v._id}`, { method: "DELETE" });
     const datos = await r.json();
-    if (r.ok) cargar();
-    else alert(datos.error || "No se pudo borrar");
+    if (r.ok) {
+      invalidarClientesLigeros();
+      cargar();
+    } else alert(datos.error || "No se pudo borrar");
   }
 
   return (
     <>
       <CabeceraPagina titulo="Vehículos" descripcion="Vehículos vinculados a clientes y flota de cortesía.">
+        <button type="button" className="btn-ghost mr-2" onClick={() => { const siguiente = !incluirArchivados; setIncluirArchivados(siguiente); cargar(siguiente); }}>{incluirArchivados ? "Ocultar archivados" : "Incluir archivados"}</button>
         <button onClick={abrirNuevo} className="btn-primary">
           Nuevo vehículo
         </button>
@@ -197,7 +199,12 @@ export default function TallerVehiculosPage() {
                         </p>
                       )}
                     </td>
-                    <td className="text-slate-300">{v.clienteNombre ?? "—"}</td>
+                    <td className="text-slate-300">
+                      {v.clienteNombre || "—"}
+                      {v.tipo !== "cortesia" && (!v.cliente || !clientes.some((c) => c._id === (v.cliente?._id ?? v.cliente))) && (
+                        <span className="block text-xs text-amber-600">Sin ficha de cliente vinculada · Utiliza Vínculo / titular</span>
+                      )}
+                    </td>
                     <td className="text-slate-300 whitespace-nowrap num">{telefonoCliente(v) ?? "—"}</td>
                     <td>
                       <Badge tono={v.tipo === "cortesia" ? "amber" : "slate"}>
@@ -211,12 +218,12 @@ export default function TallerVehiculosPage() {
                           Prestado
                         </span>
                       )}
-                      {v.tipo !== "cortesia" && v.clienteNombre && cortesiaDelCliente[v.clienteNombre] && (
+                      {v.tipo !== "cortesia" && v.clienteNombre && cortesiaDelCliente[String(v.cliente?._id ?? v.cliente)] && (
                         <span
-                          title={`El cliente tiene de cortesía ${cortesiaDelCliente[v.clienteNombre].matricula}, devolución prevista ${new Date(cortesiaDelCliente[v.clienteNombre].fechaPrevista).toLocaleDateString("es-ES")}`}
+                          title={`El cliente tiene de cortesía ${cortesiaDelCliente[String(v.cliente?._id ?? v.cliente)].matricula}, devolución prevista ${new Date(cortesiaDelCliente[String(v.cliente?._id ?? v.cliente)].fechaPrevista).toLocaleDateString("es-ES")}`}
                           className="ml-1.5 rounded-full bg-teal-100 text-teal-700 border border-teal-200 text-[0.625rem] font-bold px-1.5 py-0.5 align-middle"
                         >
-                          Cortesía {cortesiaDelCliente[v.clienteNombre].matricula}
+                          Cortesía {cortesiaDelCliente[String(v.cliente?._id ?? v.cliente)].matricula}
                         </span>
                       )}
                     </td>
@@ -260,8 +267,9 @@ export default function TallerVehiculosPage() {
                       >
                         Editar
                       </button>
-                      <button onClick={() => borrar(v)} className="text-xs text-rose-400 hover:underline">
-                        Borrar
+                      <button type="button" onClick={() => setCambioTitular(v)} disabled={v.archivado} className="text-xs text-accent hover:underline mr-3">Vínculo / titular</button>
+                      <button onClick={() => borrar(v)} disabled={v.archivado} className="text-xs text-rose-400 hover:underline">
+                        Archivar
                       </button>
                     </td>
                   </tr>
@@ -353,6 +361,7 @@ export default function TallerVehiculosPage() {
                     contactos={clientes}
                     valor={form.clienteId}
                     onChange={elegirCliente}
+                    onPendiente={setClientePendiente}
                     onCreado={(c) => setClientes((cs) => [...cs, c])}
                   />
                 </div>
@@ -371,11 +380,48 @@ export default function TallerVehiculosPage() {
           </div>
         </div>
       )}
+      {cambioTitular && <ModalCambioTitular vehiculo={cambioTitular} clientes={clientes} onCerrar={() => setCambioTitular(null)} onGuardado={() => { setCambioTitular(null); invalidarClientesLigeros(); cargar(); }} />}
       {historialDe && (
         <ModalHistorial vehiculo={historialDe} onCerrar={() => setHistorialDe(null)} />
       )}
     </>
   );
+}
+
+function ModalCambioTitular({ vehiculo, clientes, onCerrar, onGuardado }) {
+  const [cliente, setCliente] = useState("");
+  const [tipo, setTipo] = useState("correccion");
+  const [motivo, setMotivo] = useState("");
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState(null);
+  const cierre = useCierreProtegido(onCerrar);
+  const titular = clientes.find(ficha => String(ficha._id) === String(vehiculo.cliente?._id ?? vehiculo.cliente));
+  async function guardar(evento) {
+    evento.preventDefault();
+    if (guardando) return;
+    setGuardando(true);
+    setError(null);
+    try {
+      const respuesta = await fetch(`/api/taller/vehiculos/${vehiculo._id}/cambio-titular`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cliente, clienteAnterior: vehiculo.cliente?._id ?? vehiculo.cliente ?? "", tipo, motivo }) });
+      const datos = await respuesta.json();
+      if (!respuesta.ok) throw new Error(datos.error || "No se pudo actualizar el vínculo");
+      onGuardado(datos);
+    } catch (fallo) { setError(fallo.message); }
+    finally { setGuardando(false); }
+  }
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" {...cierre.fondoProps}>
+    <div className="modal-panel w-full max-w-lg p-6" {...cierre.panelProps} onClick={evento => evento.stopPropagation()}>
+      <h2 className="text-lg font-bold text-slate-800">Vínculo / titular · {vehiculo.matricula}</h2>
+      <p className="my-3 text-sm text-slate-600">Actual: ficha {titular?.codigo || "sin vínculo confirmado"} · {titular?.nombre || vehiculo.clienteNombre || "Sin cliente"}. No se cambiarán los clientes ni los datos de documentos históricos.</p>
+      <form onSubmit={guardar} className="space-y-3">
+        <label className="block text-sm">Tipo de modificación<select className={campo} value={tipo} onChange={evento => setTipo(evento.target.value)}><option value="correccion">Corrección del vínculo</option><option value="cambio_titular">Cambio real de propietario</option></select></label>
+        <label className="block text-sm">Ficha de destino<select className={campo} value={cliente} required onChange={evento => setCliente(evento.target.value)}><option value="">Selecciona la ficha contrastada</option>{clientes.filter(ficha => String(ficha._id) !== String(vehiculo.cliente?._id ?? vehiculo.cliente)).map(ficha => <option key={ficha._id} value={ficha._id}>{ficha.codigo} · {ficha.nombre} · {ficha.nif || ficha.telefono || "Provisional"}</option>)}</select></label>
+        <label className="block text-sm">Motivo y comprobación realizada<textarea className={campo} minLength={10} maxLength={2000} required value={motivo} onChange={evento => setMotivo(evento.target.value)} /></label>
+        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+        <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" disabled={guardando} onClick={cierre.cerrar}>Cancelar</button><button type="submit" className="btn-primary" disabled={guardando || motivo.trim().length < 10 || !cliente}>{guardando ? "Guardando…" : "Confirmar vínculo"}</button></div>
+      </form>
+    </div>
+  </div>;
 }
 
 // Historial del vehículo: todos los documentos vinculados a esta matrícula.
@@ -985,7 +1031,11 @@ function VisualizadorDocumento({ doc, tipo, onCerrar, onFoto }) {
     push("Matrícula", doc.matricula);
     push("Estado", String(doc.estado ?? "").replace(/_/g, " "));
     push("KM", doc.km != null ? doc.km.toLocaleString("es-ES") : null);
-    push("Fecha entrada", fCorta(doc.fechaEntrada));
+    push("Fecha entrada", fHora(doc.fechaEntrada));
+    push("Cita a nombre de", doc.citaRecepcion?.nombre);
+    push("Fecha de la cita", [fCorta(doc.citaRecepcion?.fecha), doc.citaRecepcion?.hora].filter(Boolean).join(" "));
+    push("Persona que entregó el vehículo", doc.personaRecepcion);
+    push("Persona que recogió el vehículo", doc.personaRecogida);
     push("Entrega prevista", fCorta(doc.fechaEntregaPrevista));
     push("Compañía", doc.aseguradora?.nombre);
     push("Nº siniestro", doc.numeroSiniestro);
@@ -1073,6 +1123,7 @@ function VisualizadorDocumento({ doc, tipo, onCerrar, onFoto }) {
         </div>
 
         <div className="space-y-5 p-6">
+          {tipo === "ordenes" && <RegistroRecepcion key={doc._id} ordenId={doc._id} />}
           {campos.length > 0 && (
             <div className="grid gap-3 sm:grid-cols-3">
               {campos.map(([etiqueta, valor]) => (

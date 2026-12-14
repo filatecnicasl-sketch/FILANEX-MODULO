@@ -22,6 +22,7 @@ const albaranVentaSchema = new Schema(
       default: "pendiente",
     },
     facturaVenta: { type: Schema.Types.ObjectId, ref: "FacturaVenta" },
+    conversion: { _id: false, fecha: Date },
     origen: {
       ordenTrabajo: { type: Schema.Types.ObjectId, ref: "OrdenTrabajo" },
       presupuesto: { type: Schema.Types.ObjectId, ref: "Presupuesto" },

@@ -3,6 +3,9 @@ import { Link, useSearchParams } from "react-router-dom";
 import CabeceraPagina from "../../components/CabeceraPagina.jsx";
 import { InputBusqueda, coincideBusqueda } from "../../components/ui.jsx";
 import SelectorContacto from "../../components/SelectorContacto.jsx";
+import DetalleFacturaLuz from "./DetalleFacturaLuz.jsx";
+import { prepararDetalleFactura } from "./detalleFacturaLuzDatos.js";
+import OfertaFacturaPeriodo from "./OfertaFacturaPeriodo.jsx";
 import { IconEditar, IconBorrar, IconCobros, IconDocumentos } from "../../components/icons.jsx";
 import { cargarClientesLigeros } from "../../lib/clientesLigeros.js";
 
@@ -24,7 +27,9 @@ function Badge({ tono, children }) {
 const fmtEuro = (n) =>
   new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR" }).format(n ?? 0);
 
+const seisPeriodos = (tarifa) => /^(3[.,]0|6[.,][1-4])\s*TD/i.test(tarifa?.trim() ?? "");
 const VACIO = {
+  ofertaPeriodo: {},
   suministroId: "", tipo: "luz", clienteId: "",
   comercializadoraActual: "", tarifaActual: "",
   consumoAnual: "", potenciaPunta: "", potenciaValle: "",
@@ -67,13 +72,20 @@ export default function EnergiaEstudiosPage() {
   const [comparacion, setComparacion] = useState(null);
   const [comparacionError, setComparacionError] = useState(null);
 
+  const [comparativaPeriodo, setComparativaPeriodo] = useState(null);
+  const [calculandoPeriodo, setCalculandoPeriodo] = useState(false);
+  const porPeriodos = form.tipo === "luz" && seisPeriodos(form.tarifaActual);
+  const facturaReferencia = form.facturaPeriodo ?? suministros.find((suministro) => suministro._id === form.suministroId)?.facturaDetalle;
+  const resultadoPeriodo = comparativaPeriodo?.factura === facturaReferencia && comparativaPeriodo?.oferta === form.ofertaPeriodo
+    ? comparativaPeriodo.datos : null;
+
   const filtrada = (lista ?? []).filter((e) => {
     if (filtroEstado !== "todos" && e.estado !== filtroEstado) return false;
     return coincideBusqueda(q, e.cups, e.clienteNombre ?? e.cliente?.nombre, e.comercializadoraActual, e.comercializadoraNombre, e.tarifaActual);
   });
 
   const enCurso = (lista ?? []).filter((e) => ["borrador", "enviado"].includes(e.estado));
-  const ahorroPotencial = enCurso.reduce((a, e) => a + Math.max(0, e.ahorroAnual ?? 0), 0);
+  const ahorroPotencial = enCurso.reduce((a, e) => a + Math.max(0, e.costeAnualPropuesta > 0 ? e.ahorroAnual ?? 0 : 0), 0);
 
   async function cargar() {
     try {
@@ -125,6 +137,7 @@ export default function EnergiaEstudiosPage() {
           consumoAnual: d.consumoAnual || "",
           potenciaPunta: d.potenciaPunta || "",
           potenciaValle: d.potenciaValle || "",
+          facturaPeriodo: d.facturaDetalle,
         });
         setModal(true);
       })
@@ -146,6 +159,8 @@ export default function EnergiaEstudiosPage() {
     setComparacionError(null);
     setForm({
       suministroId: e.suministro ?? "",
+      facturaPeriodo: e.comparativaPeriodo?.factura,
+      ofertaPeriodo: e.comparativaPeriodo?.oferta ?? {},
       tipo: e.tipo ?? "luz",
       clienteId: e.cliente?._id ?? e.cliente ?? "",
       comercializadoraActual: e.comercializadoraActual ?? "",
@@ -166,6 +181,7 @@ export default function EnergiaEstudiosPage() {
       costeAnualPropuesta: e.costeAnualPropuesta || "",
       notas: e.notas ?? "",
     });
+    if (e.comparativaPeriodo) setComparativaPeriodo({ factura: e.comparativaPeriodo.factura, oferta: e.comparativaPeriodo.oferta, datos: e.comparativaPeriodo });
     setModal(true);
   }
 
@@ -174,12 +190,41 @@ export default function EnergiaEstudiosPage() {
   const costePropuestaCalc = coste(form.consumoAnual, form.precioEnergiaPropuesta, form.potenciaPunta, form.precioPotenciaPuntaPropuesta, form.potenciaValle, form.precioPotenciaVallePropuesta);
   const actualFinal = Number(form.costeAnualActual) > 0 ? Number(form.costeAnualActual) : costeActualCalc;
   const propuestaFinal = Number(form.costeAnualPropuesta) > 0 ? Number(form.costeAnualPropuesta) : costePropuestaCalc;
+  const completa = !porPeriodos && actualFinal > 0 && propuestaFinal > 0 && !seisPeriodos(form.tarifaPropuesta) &&
+    ["Actual", "Propuesta"].every((lado) => Number(form["costeAnual" + lado]) > 0 || (Number(form.consumoAnual) > 0 &&
+      Number(form["precioEnergia" + lado]) > 0 && (form.tipo === "gas" || (Number(form.potenciaPunta) > 0 && Number(form.potenciaValle) > 0 &&
+        Number(form["precioPotenciaPunta" + lado]) > 0 && Number(form["precioPotenciaValle" + lado]) > 0))));
   const ahorro = Math.round((actualFinal - propuestaFinal) * 100) / 100;
   const ahorroPct = actualFinal > 0 ? Math.round((ahorro / actualFinal) * 1000) / 10 : 0;
 
+  async function calcularPeriodo() {
+    setCalculandoPeriodo(true);
+    try {
+      const factura = facturaReferencia && prepararDetalleFactura(facturaReferencia);
+      const respuesta = await fetch("/api/energia/estudios/comparar-periodo", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ factura, oferta: form.ofertaPeriodo }),
+      });
+      if (!respuesta.ok) throw new Error("No se pudo calcular la comparativa");
+      setComparativaPeriodo({ factura: facturaReferencia, oferta: form.ofertaPeriodo, datos: await respuesta.json() });
+    } catch (error) {
+      setComparativaPeriodo({ factura: facturaReferencia, oferta: form.ofertaPeriodo, datos: { faltan: [error.message] } });
+    } finally {
+      setCalculandoPeriodo(false);
+    }
+  }
+
   async function guardar(e) {
     e.preventDefault();
+    let detalle;
+    try {
+      if (porPeriodos && facturaReferencia) detalle = prepararDetalleFactura(facturaReferencia);
+    } catch (error) {
+      alert(error.message);
+      return;
+    }
     const cuerpo = {
+      comparativaPeriodo: porPeriodos ? { factura: detalle, oferta: form.ofertaPeriodo } : undefined,
       suministro: form.suministroId || null,
       tipo: form.tipo,
       cliente: form.clienteId || null,
@@ -191,13 +236,13 @@ export default function EnergiaEstudiosPage() {
       precioEnergiaActual: Number(form.precioEnergiaActual) || 0,
       precioPotenciaPuntaActual: Number(form.precioPotenciaPuntaActual) || 0,
       precioPotenciaValleActual: Number(form.precioPotenciaValleActual) || 0,
-      costeAnualActual: Number(form.costeAnualActual) || undefined,
+      costeAnualActual: Number(form.costeAnualActual) || null,
       comercializadora: form.comercializadoraId || null,
       tarifaPropuesta: form.tarifaPropuesta,
       precioEnergiaPropuesta: Number(form.precioEnergiaPropuesta) || 0,
       precioPotenciaPuntaPropuesta: Number(form.precioPotenciaPuntaPropuesta) || 0,
       precioPotenciaVallePropuesta: Number(form.precioPotenciaVallePropuesta) || 0,
-      costeAnualPropuesta: Number(form.costeAnualPropuesta) || undefined,
+      costeAnualPropuesta: Number(form.costeAnualPropuesta) || null,
       notas: form.notas,
     };
     const r = await fetch(`/api/energia/estudios${editando ? `/${editando._id}` : ""}`, {
@@ -269,6 +314,7 @@ export default function EnergiaEstudiosPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tipo: form.tipo,
+          tarifaActual: form.tarifaActual,
           consumoAnual: Number(form.consumoAnual) || 0,
           potenciaPunta: Number(form.potenciaPunta) || 0,
           potenciaValle: Number(form.potenciaValle) || 0,
@@ -313,7 +359,9 @@ export default function EnergiaEstudiosPage() {
       const p = d.prefill;
       setForm((f) => ({
         ...f,
-        suministroId: p.suministro ?? f.suministroId,
+        suministroId: p.suministro ?? "",
+        facturaPeriodo: d.facturaDetalle,
+        ofertaPeriodo: {},
         tipo: p.tipo ?? f.tipo,
         clienteId: p.cliente ?? f.clienteId,
         comercializadoraActual: p.comercializadoraActual ?? f.comercializadoraActual,
@@ -326,7 +374,7 @@ export default function EnergiaEstudiosPage() {
       setOcrAvisos(d.avisos ?? []);
       setOcrResumen(
         `Factura leída: ${d.factura.titular?.nombre ?? "titular ilegible"} · ${d.factura.comercializadora?.nombre ?? "comercializadora ilegible"}` +
-          (p.costeAnualActual ? ` — coste anual estimado ${fmtEuro(p.costeAnualActual)}` : "")
+          (!seisPeriodos(p.tarifaActual) && p.costeAnualActual ? ` — coste anual estimado ${fmtEuro(p.costeAnualActual)}` : "")
       );
     } catch (err) {
       setOcrAvisos([err.message]);
@@ -405,18 +453,18 @@ export default function EnergiaEstudiosPage() {
                       {e.tarifaPropuesta && <p className="text-xs text-slate-500">{e.tarifaPropuesta}</p>}
                     </td>
                     <td className="text-right num text-slate-300 whitespace-nowrap">
-                      {fmtEuro(e.costeAnualActual)}
-                      <p className="text-xs text-slate-500">→ {fmtEuro(e.costeAnualPropuesta)}</p>
+                      {e.comparativaPeriodo?.factura?.importeTotal != null ? fmtEuro(e.comparativaPeriodo.factura.importeTotal) : e.costeAnualActual > 0 ? fmtEuro(e.costeAnualActual) : "—"}
+                      <p className="text-xs text-slate-500">→ {e.comparativaPeriodo?.resultado ? `${fmtEuro(e.comparativaPeriodo.resultado.total)} / periodo` : e.costeAnualPropuesta > 0 ? fmtEuro(e.costeAnualPropuesta) : "—"}</p>
                     </td>
                     <td className="text-right whitespace-nowrap">
                       <p className={`num font-semibold ${e.ahorroAnual > 0 ? "text-emerald-300" : "text-rose-300"}`}>
-                        {fmtEuro(e.ahorroAnual)}
+                        {e.comparativaPeriodo?.resultado ? `${fmtEuro(e.comparativaPeriodo.resultado.diferencia)} / periodo` : e.ahorroAnual == null || (e.costeAnualPropuesta ?? 0) <= 0 ? "Sin calcular" : fmtEuro(e.ahorroAnual)}
                       </p>
-                      <p className="text-xs text-slate-500 num">{e.ahorroPorcentaje}%</p>
+                      {e.ahorroPorcentaje != null && e.costeAnualPropuesta > 0 && <p className="text-xs text-slate-500 num">{e.ahorroPorcentaje}%</p>}
                     </td>
                     <td><Badge tono={ESTADOS[e.estado].tono}>{ESTADOS[e.estado].label}</Badge></td>
                     <td className="text-right whitespace-nowrap">
-                      {e.estado === "borrador" && (
+                      {e.estado === "borrador" && e.comercializadora && (e.comparativaPeriodo ? e.comparativaPeriodo.resultado : e.costeAnualActual > 0 && e.costeAnualPropuesta > 0) && (
                         <button
                           onClick={() => cambiarEstado(e, "enviado", "¿Marcar como enviado al cliente?")}
                           className="p-1.5 text-slate-400 hover:text-sky-400"
@@ -472,8 +520,8 @@ export default function EnergiaEstudiosPage() {
               <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-4">
                 <p className="text-sm font-semibold text-sky-300">¿Tienes la factura del cliente?</p>
                 <p className="text-xs text-slate-500 mb-2">
-                  Súbela (PDF o foto) y la leo con IA: relleno sola la situación actual —comercializadora,
-                  tarifa, consumo, potencias y el coste anual anualizado—. Luego solo falta tu propuesta.
+                  Súbela (PDF o foto) y la leo con IA: relleno la situación actual —comercializadora,
+                  tarifa, consumo, potencias y el desglose cuando la tarifa tiene seis periodos—. Luego solo falta tu propuesta.
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
@@ -505,7 +553,12 @@ export default function EnergiaEstudiosPage() {
             <div className="grid sm:grid-cols-3 gap-3">
               <label className="text-sm text-slate-400 sm:col-span-2">
                 Suministro (CUPS)
-                <select value={form.suministroId} onChange={poner("suministroId")} className="input">
+                <select value={form.suministroId} onChange={(evento) => {
+                  const id = evento.target.value;
+                  const suministro = suministros.find((item) => item._id === id);
+                  setForm((anterior) => ({ ...anterior, suministroId: id, facturaPeriodo: undefined, ofertaPeriodo: {},
+                    ...(suministro ? { tipo: suministro.tipo, tarifaActual: suministro.tarifa ?? "" } : {}) }));
+                }} className="input">
                   <option value="">— Sin vincular (estudio sobre CUPS nuevo) —</option>
                   {suministros.map((s) => (
                     <option key={s._id} value={s._id}>
@@ -522,6 +575,16 @@ export default function EnergiaEstudiosPage() {
                 </select>
               </label>
             </div>
+
+            {porPeriodos && <>
+              <details className="rounded-xl border border-white/10 p-3 text-sm" open={!facturaReferencia}>
+                <summary className="cursor-pointer font-semibold">Revisar factura de referencia</summary>
+                <DetalleFacturaLuz detalle={facturaReferencia} onChange={(facturaPeriodo) => setForm((previo) => ({ ...previo, facturaPeriodo }))} />
+              </details>
+              <OfertaFacturaPeriodo factura={facturaReferencia} oferta={form.ofertaPeriodo}
+                onChange={(ofertaPeriodo) => setForm((previo) => ({ ...previo, ofertaPeriodo }))}
+                onCalcular={calcularPeriodo} comparativa={resultadoPeriodo} calculando={calculandoPeriodo} />
+            </>}
 
             {!form.suministroId && (
               <div className="text-sm text-slate-400 sm:w-1/2">
@@ -548,6 +611,7 @@ export default function EnergiaEstudiosPage() {
                     Tarifa
                     <input value={form.tarifaActual} onChange={poner("tarifaActual")} className="input" placeholder={esLuz ? "2.0TD…" : "RL.2…"} />
                   </label>
+                  {!porPeriodos && <>
                   <label className="text-sm text-slate-400">
                     Consumo anual (kWh)
                     <input value={form.consumoAnual} onChange={poner("consumoAnual")} className="input num" inputMode="decimal" />
@@ -580,6 +644,7 @@ export default function EnergiaEstudiosPage() {
                     Coste anual actual (€) <span className="text-xs text-slate-500">— vacío = se calcula con los componentes</span>
                     <input value={form.costeAnualActual} onChange={poner("costeAnualActual")} className="input num" inputMode="decimal" placeholder={costeActualCalc > 0 ? String(costeActualCalc) : "De la factura real del cliente"} />
                   </label>
+                  </>}
                 </div>
               </div>
 
@@ -590,20 +655,20 @@ export default function EnergiaEstudiosPage() {
                   <button
                     type="button"
                     onClick={comparar}
-                    disabled={comparando || !form.consumoAnual}
+                    disabled={porPeriodos || comparando || !form.consumoAnual}
                     className="btn-primary text-xs whitespace-nowrap disabled:opacity-50"
                     title="Comparar automáticamente todas las campañas publicadas"
                   >
                     {comparando ? "Comparando…" : "Comparar campañas"}
                   </button>
                 </div>
-                {campanas.filter((c) => c.tipo === form.tipo).length > 0 && (
+                {!porPeriodos && campanas.filter((c) => c.tipo === form.tipo && !seisPeriodos(c.tarifa)).length > 0 && (
                   <label className="text-sm text-slate-400 block">
                     Usar campaña de precios
                     <select value={form.campanaId} onChange={elegirCampana} className="input">
                       <option value="">— Precios a mano —</option>
                       {campanas
-                        .filter((c) => c.tipo === form.tipo)
+                        .filter((c) => c.tipo === form.tipo && !seisPeriodos(c.tarifa))
                         .map((c) => (
                           <option key={c._id} value={c._id}>
                             {c.comercializadoraNombre ?? c.comercializadora?.nombre ?? "—"}
@@ -619,8 +684,8 @@ export default function EnergiaEstudiosPage() {
                 )}
                 <div className="grid grid-cols-2 gap-3">
                   <label className="text-sm text-slate-400">
-                    Comercializadora *
-                    <select value={form.comercializadoraId} onChange={poner("comercializadoraId")} className="input" required>
+                    Comercializadora{!porPeriodos && " *"}
+                    <select value={form.comercializadoraId} onChange={poner("comercializadoraId")} className="input" required={!porPeriodos}>
                       <option value="">— Elige —</option>
                       {comercializadoras.map((c) => (
                         <option key={c._id} value={c._id}>{c.nombre}</option>
@@ -631,6 +696,7 @@ export default function EnergiaEstudiosPage() {
                     Tarifa propuesta
                     <input value={form.tarifaPropuesta} onChange={poner("tarifaPropuesta")} className="input" />
                   </label>
+                  {!porPeriodos && <>
                   <label className="text-sm text-slate-400">
                     Precio energía (€/kWh)
                     <input value={form.precioEnergiaPropuesta} onChange={poner("precioEnergiaPropuesta")} className="input num" inputMode="decimal" />
@@ -651,12 +717,13 @@ export default function EnergiaEstudiosPage() {
                     Coste anual propuesta (€) <span className="text-xs text-slate-500">— vacío = se calcula</span>
                     <input value={form.costeAnualPropuesta} onChange={poner("costeAnualPropuesta")} className="input num" inputMode="decimal" placeholder={costePropuestaCalc > 0 ? String(costePropuestaCalc) : ""} />
                   </label>
+                  </>}
                 </div>
               </div>
             </div>
 
             {/* Vista previa del ahorro */}
-            <div className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 ${ahorro > 0 ? "border-emerald-500/40 bg-emerald-500/5" : "border-slate-600/40"}`}>
+            {!porPeriodos && (completa ? <div className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 ${ahorro > 0 ? "border-emerald-500/40 bg-emerald-500/5" : "border-slate-600/40"}`}>
               <div className="text-sm text-slate-400">
                 Coste anual: <b className="num text-slate-200">{fmtEuro(actualFinal)}</b> → <b className="num text-emerald-300">{fmtEuro(propuestaFinal)}</b>
               </div>
@@ -666,7 +733,7 @@ export default function EnergiaEstudiosPage() {
                 </p>
                 {actualFinal > 0 && <p className="text-xs text-slate-500 num">{ahorroPct}% sobre su factura actual</p>}
               </div>
-            </div>
+            </div> : <p className="text-sm text-amber-600">Faltan datos para calcular el ahorro.</p>)}
 
             {/* Comparador automático de campañas */}
             {comparacionError && (
@@ -674,7 +741,8 @@ export default function EnergiaEstudiosPage() {
                 {comparacionError}
               </div>
             )}
-            {comparacion?.mejores && (
+            {comparacion?.mensaje && !comparacion?.mejores && <p className="text-sm">{comparacion.mensaje}</p>}
+            {!porPeriodos && comparacion?.mejores && (
               <div className="space-y-3">
                 <p className="text-sm font-semibold text-slate-300">Propuestas recomendadas según campañas publicadas</p>
                 <div className="grid md:grid-cols-3 gap-3">

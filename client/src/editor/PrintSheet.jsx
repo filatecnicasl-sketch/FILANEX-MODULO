@@ -24,6 +24,7 @@ export function PrintSheet({ template, paginas, formData, signatures }) {
         {lista.map((t, i) => (
           <div
             key={t.id ?? i}
+            data-parte-pagina={t.tipoDocumento === "parte-taller" ? "1" : undefined}
             style={{
               position: "relative",
               width: `${w}mm`,
@@ -37,6 +38,9 @@ export function PrintSheet({ template, paginas, formData, signatures }) {
             {t.elements.map((el) => (
               <div
                 key={el.id}
+                data-parte-tipo={el.type}
+                data-parte-fuente={el.fontSize ?? 9}
+                data-parte-flujo={el.flujoParte || el.fieldKey === "trabajos.motivo" || /\{\{\s*trabajos\.motivo\s*\}\}/.test(el.text ?? "") ? "1" : undefined}
                 style={{
                   position: "absolute",
                   left: `${el.x}mm`,
@@ -48,6 +52,8 @@ export function PrintSheet({ template, paginas, formData, signatures }) {
                 <ElementContent
                   el={el}
                   variant="print"
+                  printAllRows={t.tipoDocumento === "parte-taller"}
+                  sinAjuste={t.tipoDocumento === "parte-taller" && (el.flujoParte || el.fieldKey === "trabajos.motivo" || /\{\{\s*trabajos\.motivo\s*\}\}/.test(el.text ?? ""))}
                   zoom={1}
                   formData={formData}
                   signatures={signatures}

@@ -23,6 +23,7 @@ import usuarios from "./usuarios.js";
 import telefonia, { webhookTelefonia } from "./telefonia.js";
 import agenda from "./agenda.js";
 import servicio from "./servicio.js";
+import carpinteria from "./carpinteria.js";
 import formatos from "./formatos.js";
 import documentos from "./documentos.js";
 import auditoria from "./auditoria.js";
@@ -41,7 +42,7 @@ import propuestas from "./propuestas.js";
 import asistente from "./asistente.js";
 import tesoreriaExtractos from "./tesoreria-extractos.js";
 import { requiereModulo } from "../config/modulos.js";
-import { requiereAuth } from "../middleware/auth.js";
+import { requiereAuth, requierePermisoRuta } from "../middleware/auth.js";
 import { middlewareEmpresa } from "../middleware/empresa.js";
 import { idempotencia } from "../middleware/idempotencia.js";
 import { auditoria as registroAuditoria } from "../middleware/auditoria.js";
@@ -69,7 +70,7 @@ router.use("/admin/tenants", adminTenants);
 
 // Todo lo demás exige sesión y se ejecuta dentro del contexto de la empresa
 // del token (sus consultas van a la base de datos de esa empresa).
-router.use(requiereAuth, middlewareEmpresa);
+router.use(requiereAuth, requierePermisoRuta, middlewareEmpresa);
 // Las llamadas a la IA (OCR de facturas/valoraciones, asistente Nexo) van
 // con cupo propio, más estricto que el general.
 router.use([
@@ -112,6 +113,7 @@ router.use("/usuarios", usuarios);
 router.use("/telefonia", telefonia);
 router.use("/agenda", agenda);
 router.use("/servicio", servicio);
+router.use("/carpinteria", requiereModulo("carpinteria"), carpinteria);
 router.use("/formatos", formatos);
 router.use("/documentos", documentos);
 router.use("/auditoria", auditoria);

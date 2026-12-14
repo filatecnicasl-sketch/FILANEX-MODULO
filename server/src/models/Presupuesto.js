@@ -26,6 +26,8 @@ const presupuestoSchema = new Schema(
       default: "borrador",
     },
     facturaVenta: { type: Schema.Types.ObjectId, ref: "FacturaVenta" },
+    trabajoCarpinteria: { type: Schema.Types.ObjectId, ref: "TrabajoCarpinteria" },
+    conversion: { _id: false, fecha: Date },
     albaranVenta: { type: Schema.Types.ObjectId, ref: "AlbaranVenta" },
   },
   { timestamps: true }

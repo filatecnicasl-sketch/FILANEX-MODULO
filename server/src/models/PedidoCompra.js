@@ -17,6 +17,7 @@ const pedidoCompraSchema = new Schema(
     total: { type: Number, default: 0 },
     estado: { type: String, enum: ESTADOS_PEDIDO_COMPRA, default: "borrador" },
     albaran: { type: Schema.Types.ObjectId, ref: "AlbaranCompra" },
+    trabajoCarpinteria: { type: Schema.Types.ObjectId, ref: "TrabajoCarpinteria" },
     numeroAlbaran: String,
     notas: String,
   },

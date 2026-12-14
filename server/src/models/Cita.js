@@ -1,5 +1,7 @@
 import { Schema } from "mongoose";
 import { modeloTenant } from "./tenant.js";
+import { protegerRelacionesTaller } from "../services/integridadTaller.js";
+import { impedirBorradoFisico } from "../services/referenciasEntidad.js";
 import { normalizarMatricula } from "../services/validacion.js";
 
 export const ESTADOS_CITA = ["pendiente", "confirmada", "realizada", "cancelada"];
@@ -17,6 +19,7 @@ const citaSchema = new Schema(
     entregaPrevista: Date,
     cliente: { type: Schema.Types.ObjectId, ref: "Cliente" }, // agenda general
     clienteNombre: String,
+    nif: String,
     telefono: String,
     whatsappAutorizado: { type: Boolean, default: false },
     whatsappAutorizadoAt: Date,
@@ -60,5 +63,8 @@ const citaSchema = new Schema(
 );
 
 citaSchema.index({ fecha: 1, hora: 1 });
+
+protegerRelacionesTaller(citaSchema, "cita");
+impedirBorradoFisico(citaSchema);
 
 export default modeloTenant("Cita", citaSchema);

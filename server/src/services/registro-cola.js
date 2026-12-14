@@ -5,23 +5,18 @@
 // ejecutan de una en una dentro de este middleware.
 let cola = Promise.resolve();
 
-export function serializarRegistro(req, res, next) {
-  const anterior = cola;
-  let liberar;
-  cola = new Promise((resolve) => {
-    liberar = resolve;
-  });
-  anterior
-    .catch(() => {})
-    .then(() => {
-      let liberado = false;
-      const finalizar = () => {
-        if (liberado) return;
-        liberado = true;
-        liberar();
-      };
-      res.once("finish", finalizar);
-      res.once("close", finalizar);
-      next();
+export function serializarRegistro(handler) {
+  return (req, res, next) => {
+    const anterior = cola;
+    let liberar;
+    cola = new Promise((resolve) => {
+      liberar = resolve;
     });
+    anterior
+      .then(async () => {
+        if (!req.aborted && !res.destroyed) await handler(req, res, next);
+      })
+      .catch(next)
+      .finally(liberar);
+  };
 }

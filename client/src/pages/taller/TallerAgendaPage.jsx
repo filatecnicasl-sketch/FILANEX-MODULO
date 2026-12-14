@@ -55,15 +55,14 @@ export default function TallerAgendaPage() {
   // (p. ej. el lunes que viene) — propuesta de Montiel 16/10.
   const [fechaImpresion, setFechaImpresion] = useState(() => aFechaInput(new Date()));
 
-  // Búsqueda por cualquier campo visible de la cita; cada pestaña muestra
-  // solo su tipo (las de peritaje van aparte).
   const citasFiltradas = (citas ?? []).filter(
     (c) =>
-      (pestana === "peritaje" ? c.tipo === "peritaje" : c.tipo !== "peritaje") &&
+      (q.trim() || (pestana === "peritaje" ? c.tipo === "peritaje" : c.tipo !== "peritaje")) &&
       coincideBusqueda(
         q,
         c.matricula,
         c.clienteNombre,
+        c.tipo === "peritaje" ? "peritaje" : "cita normal",
         c.telefono,
         c.motivo,
         c.notas,
@@ -261,6 +260,11 @@ export default function TallerAgendaPage() {
 
       <div className="mb-3 max-w-md no-print">
         <InputBusqueda value={q} onChange={setQ} placeholder="Buscar por matrícula, cliente, teléfono, motivo…" />
+        {q.trim() && (
+          <p className="mt-2 text-sm text-slate-500" role="status">
+            La búsqueda incluye citas normales y peritajes, también fuera del periodo visible.
+          </p>
+        )}
       </div>
 
       {pestana === "peritaje" ? (
@@ -303,6 +307,7 @@ export default function TallerAgendaPage() {
                   <tr>
                     <th className="whitespace-nowrap">Fecha</th>
                     <th className="whitespace-nowrap">Hora</th>
+                    <th>Tipo</th>
                     <th>Matrícula</th>
                     <th>Modelo</th>
                     <th>Cliente</th>
@@ -320,9 +325,10 @@ export default function TallerAgendaPage() {
                     .map((c) => {
                       const est = ESTADOS_CITA.find((e) => e.clave === c.estado);
                       return (
-                        <tr key={c._id} className="cursor-pointer" onClick={() => setModal({ cita: c, fecha: aFechaInput(c.fecha), tipo: "peritaje" })}>
+                        <tr key={c._id} className="cursor-pointer" onClick={() => setModal({ cita: c, fecha: aFechaInput(c.fecha), tipo: c.tipo ?? "normal" })}>
                           <td className="whitespace-nowrap">{new Date(c.fecha).toLocaleDateString("es-ES")}</td>
                           <td className="whitespace-nowrap font-medium">{c.hora}</td>
+                          <td className="whitespace-nowrap">{c.tipo === "peritaje" ? "Peritaje" : "Cita normal"}</td>
                           <td className="font-medium">{c.matricula ?? "—"}</td>
                           <td className="text-slate-600">
                             {[c.vehiculoMarca, c.vehiculoModelo].filter(Boolean).join(" ") || "—"}
@@ -370,7 +376,7 @@ export default function TallerAgendaPage() {
                     })}
                   {citasFiltradas.length === 0 && (
                     <tr>
-                      <td colSpan={11} className="text-center text-slate-500 py-8">
+                      <td colSpan={12} className="text-center text-slate-500 py-8">
                         {q.trim() ? `Sin resultados para «${q}».` : "No hay citas de peritaje en este periodo."}
                       </td>
                     </tr>
@@ -389,6 +395,7 @@ export default function TallerAgendaPage() {
               <tr>
                 <th className="whitespace-nowrap">Fecha</th>
                 <th className="whitespace-nowrap">Hora</th>
+                <th>Tipo</th>
                 <th>Matrícula</th>
                 <th>Cliente</th>
                 <th>Motivo</th>
@@ -400,9 +407,10 @@ export default function TallerAgendaPage() {
               {citasFiltradas.map((c) => {
                 const est = ESTADOS_CITA.find((e) => e.clave === c.estado);
                 return (
-                  <tr key={c._id} className="cursor-pointer" onClick={() => setModal({ cita: c, fecha: aFechaInput(c.fecha) })}>
+                  <tr key={c._id} className="cursor-pointer" onClick={() => setModal({ cita: c, fecha: aFechaInput(c.fecha), tipo: c.tipo ?? "normal" })}>
                     <td className="whitespace-nowrap">{new Date(c.fecha).toLocaleDateString("es-ES")}</td>
                     <td className="whitespace-nowrap font-medium">{c.hora}</td>
+                    <td className="whitespace-nowrap">{c.tipo === "peritaje" ? "Peritaje" : "Cita normal"}</td>
                     <td className="font-medium">{c.matricula ?? "—"}</td>
                     <td className="text-slate-600">{c.clienteNombre ?? "—"}</td>
                     <td className="text-slate-500 max-w-[220px] truncate">
@@ -437,7 +445,7 @@ export default function TallerAgendaPage() {
               })}
               {citasFiltradas.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="text-center text-slate-500 py-8">
+                  <td colSpan={8} className="text-center text-slate-500 py-8">
                     Sin resultados para «{q}».
                   </td>
                 </tr>

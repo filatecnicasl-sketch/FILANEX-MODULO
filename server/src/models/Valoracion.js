@@ -1,5 +1,6 @@
 import { Schema } from "mongoose";
 import { modeloTenant } from "./tenant.js";
+import { camposArchivo, impedirBorradoFisico } from "../services/referenciasEntidad.js";
 import { normalizarMatricula } from "../services/validacion.js";
 
 export const ESTADOS_VALORACION = ["con_compromiso", "sin_compromiso"];
@@ -19,6 +20,7 @@ const lineaValoracionSchema = new Schema(
 
 const valoracionSchema = new Schema(
   {
+    ...camposArchivo,
     numero: { type: String, required: true, unique: true }, // PER-000001
     vehiculo: { type: Schema.Types.ObjectId, ref: "Vehiculo" },
     matricula: { type: String, required: true, uppercase: true, trim: true, set: normalizarMatricula },
@@ -39,5 +41,7 @@ const valoracionSchema = new Schema(
   },
   { timestamps: true }
 );
+
+impedirBorradoFisico(valoracionSchema);
 
 export default modeloTenant("Valoracion", valoracionSchema);

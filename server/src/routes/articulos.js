@@ -84,6 +84,39 @@ function limpiar(body) {
   return datos;
 }
 
+const letrasBusqueda = {
+  a: "aáàäâã", e: "eéèëê", i: "iíìïî", o: "oóòöôõ", u: "uúùüû", n: "nñ",
+};
+const camposBusqueda = ["descripcion", "codigo", "referenciaProveedor", "codigoBarras"];
+
+router.get("/buscar", async (req, res, next) => {
+  try {
+    const texto = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    if (texto.length > 240) return res.json({ articulos: [], hayMas: false });
+    const pagina = Number(req.query.pagina ?? 1);
+    if (!Number.isSafeInteger(pagina) || pagina < 1 || pagina > 10000) {
+      return res.status(400).json({ error: "Página no válida" });
+    }
+    const terminos = [...new Set(texto.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").split(/\s+/).filter(Boolean))];
+    const condiciones = terminos.map((termino) => {
+      const patron = [...termino].map((letra) => letrasBusqueda[letra]
+        ? `[${letrasBusqueda[letra]}]\\p{M}*`
+        : escaparRegex(letra)).join("");
+      return { $or: camposBusqueda.map((campo) => ({ [campo]: { $regex: patron, $options: "i" } })) };
+    });
+    const porPagina = 30;
+    const lista = await Articulo.find(condiciones.length ? { $and: condiciones } : {})
+      .select("descripcion codigo referenciaProveedor codigoBarras precioCompra precioVenta iva")
+      .sort({ descripcion: 1, _id: 1 })
+      .skip((pagina - 1) * porPagina)
+      .limit(porPagina + 1)
+      .lean();
+    res.json({ articulos: lista.slice(0, porPagina), hayMas: lista.length > porPagina && pagina < 10000 });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get("/", async (req, res, next) => {
   try {
     const q = (req.query.q ?? "").trim();

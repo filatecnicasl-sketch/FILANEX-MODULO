@@ -1,4 +1,8 @@
 import { Router } from "express";
+import Cliente from "../models/Cliente.js";
+import { siguienteCodigoFicha } from "../services/codigoFicha.js";
+import { nifIdentificativo } from "../services/identidadCliente.js";
+import { validarNIF } from "../services/validacion.js";
 import Suministro, { normalizarCups } from "../models/Suministro.js";
 import Comercializadora from "../models/Comercializadora.js";
 import CanalDistribucion from "../models/CanalDistribucion.js";
@@ -8,6 +12,7 @@ import { uploadMemoria, borrarSubida } from "../middleware/upload.js";
 import { contextoTrasSubida } from "../middleware/empresa.js";
 import { guardarArchivo, urlPublica } from "../services/storage.js";
 import { slugActual } from "../models/tenant.js";
+import { avisosDetalleFactura, detalleDesdeOcr, normalizarDetalleFactura } from "../services/factura-luz-detalle.js";
 import { periodoDesdeHace } from "../services/energia-stats.js";
 
 // CRUD de puntos de suministro (Energía). Se monta dentro del router de
@@ -37,6 +42,10 @@ function limpiar(body) {
       .slice(0, 6)
       .map((p) => Math.max(0, Number(p) || 0));
   }
+  if (body.facturaDetalle !== undefined) {
+    const detalle = normalizarDetalleFactura(body.facturaDetalle);
+    if (detalle) datos.facturaDetalle = detalle;
+  }
   if (datos.fechaAlta === "") datos.fechaAlta = undefined;
   if (datos.fechaAlta) datos.fechaAlta = new Date(datos.fechaAlta);
   return datos;
@@ -48,7 +57,6 @@ async function denormalizar(datos) {
     datos.cliente = undefined;
     datos.clienteNombre = undefined;
   } else if (datos.cliente) {
-    const { default: Cliente } = await import("../models/Cliente.js");
     const c = await Cliente.findById(datos.cliente).lean();
     datos.clienteNombre = c?.nombre ?? undefined;
   }
@@ -119,6 +127,80 @@ router.get("/", async (req, res, next) => {
   }
 });
 
+async function clientesDelTitular(nif) {
+  if (!validarNIF(nif)) return [];
+  const patron = new RegExp("^[^A-Z0-9]*" + [...nif].join("[^A-Z0-9]*") + "[^A-Z0-9]*$", "i");
+  return Cliente.find({ $or: [{ claveFiscal: nif }, { nif: patron }] })
+    .select("nombre grupo archivado").limit(2).lean();
+}
+
+async function resolverTitular(datos, alta) {
+  if (!alta) return;
+  if (datos.cliente) throw Object.assign(new Error("Elige entre un cliente existente y el alta del titular"), { status: 400 });
+  const texto = (valor, max = 200) => typeof valor === "string" ? valor.trim().slice(0, max) : "";
+  const nombre = texto(alta.nombre);
+  const nif = nifIdentificativo(alta.nif);
+  if (!nombre || !validarNIF(nif)) throw Object.assign(new Error("Para dar de alta al titular, revisa el nombre y el NIF de la factura"), { status: 400 });
+  async function buscar() {
+    const fichas = await clientesDelTitular(nif);
+    if (fichas.length > 1 || fichas[0]?.archivado) {
+      throw Object.assign(new Error("Ese NIF tiene fichas duplicadas o archivadas. Revisa Clientes antes de asignar el titular."), { status: 409 });
+    }
+    return fichas[0];
+  }
+  let ficha = await buscar();
+  if (!ficha) {
+    const direccion = Object.fromEntries(["calle", "cp", "ciudad", "provincia"].map((campo) => [campo, texto(alta[campo])]).filter(([, valor]) => valor));
+    try {
+      ficha = await Cliente.create({ nombre, nif, codigo: await siguienteCodigoFicha(Cliente), direccion });
+    } catch (error) {
+      if (error.code !== 11000 && error.codigo !== "CONFLICTO_NIF") throw error;
+      ficha = await buscar();
+      if (!ficha) throw error;
+    }
+  }
+  datos.cliente = ficha._id;
+}
+
+async function buscarComercializadora(nombre, nif) {
+  const filtros = [];
+  if (nombre) filtros.push({ nombre: new RegExp(`^${nombre.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") });
+  if (validarNIF(nif)) filtros.push({ nif: new RegExp(`^\\s*${[...nif].join("[\\s.-]*")}\\s*$`, "i") });
+  if (!filtros.length) return {};
+  const fichas = await Comercializadora.find({ $or: filtros }).limit(2).lean();
+  const fiscal = nifIdentificativo(fichas[0]?.nif);
+  const conflicto = fichas.length > 1 || Boolean(nif && fiscal && nif !== fiscal);
+  return { ficha: conflicto ? null : fichas[0], conflicto };
+}
+
+async function prepararAltaComercializadora(datos, alta) {
+  if (!alta) return null;
+  const campos = ["nombre", "nif", "calle", "cp", "ciudad", "telefono", "email"];
+  const emisora = Object.fromEntries(campos.filter((campo) => typeof alta[campo] === "string" && alta[campo].trim())
+    .map((campo) => [campo, alta[campo].trim().slice(0, 200)]));
+  if (!emisora.nombre || datos.comercializadora) {
+    throw Object.assign(new Error("Indica el nombre de la emisora o elige una comercializadora existente, no ambas opciones."), { status: 400 });
+  }
+  if (emisora.nif) {
+    emisora.nif = nifIdentificativo(emisora.nif);
+    if (!validarNIF(emisora.nif)) throw Object.assign(new Error("Revisa el NIF/CIF de la comercializadora o déjalo en blanco si no está confirmado."), { status: 400 });
+  }
+  const { ficha, conflicto } = await buscarComercializadora(emisora.nombre, emisora.nif);
+  if (conflicto) throw Object.assign(new Error("Hay comercializadoras con datos contradictorios. Revisa el NIF y selecciona la ficha correcta."), { status: 409 });
+  return { ficha, emisora };
+}
+
+async function vincularComercializadora(datos, alta) {
+  if (!alta) return;
+  const ficha = alta.ficha ?? await Comercializadora.create(alta.emisora);
+  if (alta.ficha) {
+    const completar = Object.fromEntries(Object.entries(alta.emisora)
+      .filter(([campo, valor]) => campo !== "nombre" && !String(ficha[campo] ?? "").trim() && valor));
+    if (Object.keys(completar).length) await Comercializadora.updateOne({ _id: ficha._id }, { $set: completar });
+  }
+  datos.comercializadora = ficha._id;
+}
+
 router.post("/", async (req, res, next) => {
   try {
     const datos = limpiar(req.body);
@@ -129,8 +211,13 @@ router.post("/", async (req, res, next) => {
     if (!["luz", "gas"].includes(datos.tipo)) {
       return res.status(400).json({ error: "El tipo debe ser luz o gas" });
     }
+    if (datos.tipo !== "luz") delete datos.facturaDetalle;
     const duplicado = await Suministro.findOne({ cups: datos.cups });
     if (duplicado) return res.status(409).json({ error: `Ya existe un suministro con el CUPS ${datos.cups}` });
+    if (req.body.altaTitular || req.body.altaComercializadora) await new Suministro(datos).validate();
+    const altaComercializadora = await prepararAltaComercializadora(datos, req.body.altaComercializadora);
+    await resolverTitular(datos, req.body.altaTitular);
+    await vincularComercializadora(datos, altaComercializadora);
     await denormalizar(datos);
     const suministro = await Suministro.create(datos);
     res.status(201).json(suministro);
@@ -157,11 +244,34 @@ router.put("/:id", async (req, res, next) => {
     if (datos.tipo !== undefined && !["luz", "gas"].includes(datos.tipo)) {
       return res.status(400).json({ error: "El tipo debe ser luz o gas" });
     }
+    if (req.body.facturaDetalle !== undefined && (datos.tipo ?? actual.tipo) !== "luz") {
+      return res.status(400).json({ error: "El desglose eléctrico solo se guarda en suministros de luz" });
+    }
+    if (datos.facturaDetalle && actual.facturaDetalle?.periodoHasta &&
+        (!datos.facturaDetalle.periodoHasta || datos.facturaDetalle.periodoHasta < actual.facturaDetalle.periodoHasta)) {
+      return res.status(409).json({ error: "La factura debe tener una fecha final igual o posterior a la ya guardada" });
+    }
+    if (req.body.altaTitular && actual.cliente) {
+      return res.status(409).json({ error: "El suministro ya tiene un cliente. Revisa la titularidad antes de cambiar el vínculo." });
+    }
+    if (req.body.altaComercializadora) await new Suministro({ ...actual.toObject(), ...datos }).validate();
+    const altaComercializadora = await prepararAltaComercializadora(datos, req.body.altaComercializadora);
+    await resolverTitular(datos, req.body.altaTitular);
+    await vincularComercializadora(datos, altaComercializadora);
     await denormalizar(datos);
-    const suministro = await Suministro.findByIdAndUpdate(req.params.id, datos, {
+    const cambio = { $set: datos };
+    const filtro = { _id: actual._id, ...(req.body.altaTitular ? { cliente: null } : {}) };
+    if (datos.facturaDetalle) {
+      filtro.$or = [
+        { "facturaDetalle.periodoHasta": { $exists: false } },
+        ...(datos.facturaDetalle.periodoHasta ? [{ "facturaDetalle.periodoHasta": { $lte: datos.facturaDetalle.periodoHasta } }] : []),
+      ];
+    }
+    const suministro = await Suministro.findOneAndUpdate(filtro, cambio, {
       new: true,
       omitUndefined: true,
     });
+    if (!suministro) return res.status(409).json({ error: "El suministro ha cambiado; vuelve a abrirlo antes de guardar" });
     res.json(suministro);
   } catch (err) {
     next(err);
@@ -271,6 +381,33 @@ router.post("/ocr", subida.single("documento"), contextoTrasSubida, async (req, 
     }
 
     const extraccion = await extraerFacturaEnergia(req.file);
+    const fechaUtc = (valor) => {
+      if (typeof valor !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(valor)) return NaN;
+      const fecha = new Date(valor);
+      return Number.isFinite(fecha.getTime()) && fecha.toISOString().slice(0, 10) === valor ? fecha.getTime() : NaN;
+    };
+    const diasEntreFechas = (fechaUtc(extraccion.periodoHasta) - fechaUtc(extraccion.periodoDesde)) / 86400000;
+    const diasLeidos = Number.isSafeInteger(extraccion.diasPeriodo) && extraccion.diasPeriodo > 0;
+    const diasPeriodo = diasLeidos ? extraccion.diasPeriodo : (diasEntreFechas > 0 ? diasEntreFechas : null);
+    const preciosEnergia = Array.isArray(extraccion.preciosEnergia)
+      ? extraccion.preciosEnergia.filter((linea) => typeof linea?.tramo === "string" && linea.tramo.trim() && Number.isFinite(linea.precio))
+      : [];
+
+    const potencias = Array(6).fill(null);
+    const leerKw = (valor) => typeof valor === "number" && Number.isFinite(valor) && valor > 0 ? valor : null;
+    if (extraccion.tipo === "luz" && Array.isArray(extraccion.potenciasPorPeriodo)) {
+      const porPeriodo = new Map();
+      for (const linea of extraccion.potenciasPorPeriodo) {
+        if (typeof linea?.periodo !== "string" || !/^P[1-6]$/.test(linea.periodo)) continue;
+        const kw = leerKw(linea.kw);
+        if (kw == null) continue;
+        const previo = porPeriodo.get(linea.periodo);
+        porPeriodo.set(linea.periodo, previo === undefined || previo === kw ? kw : null);
+      }
+      for (const [periodo, kw] of porPeriodo) potencias[Number(periodo[1]) - 1] = kw;
+    }
+
+    const facturaDetalle = detalleDesdeOcr(extraccion);
 
     // Avisos para el modal (lo que conviene revisar antes de confirmar).
     const avisos = [...(extraccion._ocr?.avisos ?? [])];
@@ -282,26 +419,19 @@ router.post("/ocr", subida.single("documento"), contextoTrasSubida, async (req, 
     const existente = cups ? await Suministro.findOne({ cups }).populate("cliente", "nombre") : null;
     if (existente) avisos.push(`El CUPS ya está dado de alta (${existente.cliente?.nombre ?? "sin cliente"})`);
 
-    // ¿La comercializadora de la factura ya existe en la cartera?
-    const nombreCom = String(extraccion.comercializadora?.nombre ?? "").trim();
-    let comercializadoraSugerida = null;
-    if (nombreCom) {
-      // El nombre viene del OCR (entrada externa): se limita a 40 chars para
-      // que el regex construido letra a letra no crezca sin control.
-      const sinEspacios = nombreCom.replace(/[^0-9A-Z]/gi, "").toUpperCase().slice(0, 40);
-      comercializadoraSugerida = await Comercializadora.findOne({
-        nombre: { $regex: sinEspacios.split("").join("[^a-z0-9]*"), $options: "i" },
-      });
-    }
+    const nombreEmisora = String(extraccion.comercializadora?.nombre ?? "").trim().slice(0, 200);
+    const nifEmisora = nifIdentificativo(extraccion.comercializadora?.nif);
+    const { ficha: comercializadoraSugerida, conflicto: comercializadoraConflictiva } =
+      await buscarComercializadora(nombreEmisora, validarNIF(nifEmisora) ? nifEmisora : null);
+    if (comercializadoraConflictiva) avisos.push("La emisora coincide con fichas distintas o con un NIF diferente. Selecciona la comercializadora tras revisarla.");
+    const dosPeriodos = extraccion.tipo === "luz" && /^2[.,]0/i.test(String(extraccion.tarifa ?? existente?.tarifa ?? "").trim());
 
-    // ¿El titular ya es cliente? (por NIF exacto; el modal permite buscar más)
-    let clienteSugerido = null;
-    const nifTitular = String(extraccion.titular?.nif ?? "").toUpperCase().replace(/[^0-9A-Z]/g, "");
-    if (nifTitular) {
-      const { default: Cliente } = await import("../models/Cliente.js");
-      const cli = await Cliente.findOne({ nif: nifTitular });
-      if (cli) clienteSugerido = { _id: cli._id, nombre: cli.nombre, grupo: cli.grupo ?? null };
-    }
+    const nifTitular = nifIdentificativo(extraccion.titular?.nif);
+    const fichasTitular = await clientesDelTitular(nifTitular);
+    const coincidenciaConflictiva = fichasTitular.length > 1 || Boolean(fichasTitular[0]?.archivado);
+    const ficha = coincidenciaConflictiva ? null : fichasTitular[0];
+    const clienteSugerido = ficha ? { _id: ficha._id, nombre: ficha.nombre, grupo: ficha.grupo ?? null } : null;
+    if (coincidenciaConflictiva) avisos.push("El NIF leído coincide con fichas duplicadas o archivadas; revisa Clientes antes de asignar el titular.");
 
     res.json({
       extraccion: {
@@ -311,11 +441,17 @@ router.post("/ocr", subida.single("documento"), contextoTrasSubida, async (req, 
         comercializadora: extraccion.comercializadora ?? {},
         direccionSuministro: extraccion.direccionSuministro ?? {},
         tarifa: extraccion.tarifa,
-        potenciaPunta: extraccion.potenciaPunta,
-        potenciaValle: extraccion.potenciaValle,
+        potenciaPunta: extraccion.tipo === "luz" ? leerKw(extraccion.potenciaPunta) ?? (dosPeriodos ? potencias[0] : null) : null,
+        potenciaValle: extraccion.tipo === "luz" ? leerKw(extraccion.potenciaValle) ?? (dosPeriodos ? potencias[1] : null) : null,
+        potencias,
         consumoAnual: extraccion.consumoAnual,
         consumoPeriodo: extraccion.consumoPeriodo,
-        diasPeriodo: extraccion.diasPeriodo,
+        diasPeriodo,
+        facturaDetalle,
+        avisosFacturaDetalle: avisosDetalleFactura(facturaDetalle),
+        diasPeriodoEstimados: diasPeriodo != null && !diasLeidos,
+        preciosEnergia,
+        importeTerminoEnergia: Number.isFinite(extraccion.importeTerminoEnergia) ? extraccion.importeTerminoEnergia : null,
         periodoDesde: extraccion.periodoDesde,
         periodoHasta: extraccion.periodoHasta,
         importeTotal: extraccion.importeTotal,
@@ -325,9 +461,19 @@ router.post("/ocr", subida.single("documento"), contextoTrasSubida, async (req, 
       comercializadoraSugerida: comercializadoraSugerida
         ? { _id: comercializadoraSugerida._id, nombre: comercializadoraSugerida.nombre }
         : null,
+      comercializadoraConflictiva: Boolean(comercializadoraConflictiva),
       clienteSugerido,
+      nifTitularValido: validarNIF(nifTitular),
+      coincidenciaConflictiva,
       suministroExistente: existente
-        ? { _id: existente._id, cups: existente.cups, cliente: existente.cliente?.nombre ?? null }
+        ? {
+            _id: existente._id, cups: existente.cups, cliente: existente.cliente?.nombre ?? null,
+            clienteId: existente.cliente?._id ?? existente.populated("cliente"),
+            tarifa: existente.tarifa, potenciaPunta: existente.potenciaPunta,
+            potenciaValle: existente.potenciaValle, potencias: existente.potencias,
+            tieneFacturaDetalle: Boolean(existente.facturaDetalle),
+            periodoHastaFactura: existente.facturaDetalle?.periodoHasta,
+          }
         : null,
     });
   } catch (err) {

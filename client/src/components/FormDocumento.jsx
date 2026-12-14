@@ -21,6 +21,8 @@ export default function FormDocumento({ titulo, clientes: clientesProp, url, onC
     inicial?.lineas?.length
       ? inicial.lineas.map((l) => ({
           descripcion: l.descripcion ?? "",
+          articulo: l.articulo?._id ?? l.articulo,
+          detalle: l.detalle ?? "",
           cantidad: l.cantidad ?? 1,
           precioUnitario: l.precioUnitario ?? 0,
           descuento: l.descuento ?? 0,
@@ -94,6 +96,8 @@ export default function FormDocumento({ titulo, clientes: clientesProp, url, onC
     setGuardando(true);
     setError(null);
     try {
+      const detalleSinConcepto = lineas.findIndex((l) => String(l.detalle ?? "").trim() !== "" && String(l.descripcion ?? "").trim() === "");
+      if (detalleSinConcepto >= 0) throw new Error(`La línea ${detalleSinConcepto + 1} tiene detalle, pero le falta el concepto. Añádelo antes de guardar.`);
       const lineasOk = lineas.filter((l) => String(l.descripcion ?? "").trim() !== "");
       if (lineasOk.length === 0) throw new Error("Añade al menos una línea con descripción");
       const r = await fetch(inicial?._id ? `${url}/${inicial._id}` : url, {

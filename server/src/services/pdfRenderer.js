@@ -1,4 +1,5 @@
 import { chromium } from "playwright";
+import { paginarParte } from "./paginarParte.js";
 
 let browser = null;
 let browserPromise = null;
@@ -55,6 +56,7 @@ export async function renderPdf({ html, css = "", pageSize = "A4", pageOrientati
   // quepa en vez de solaparse con el elemento de debajo (nombres y
   // direcciones largas en la cabecera de los documentos).
   document.querySelectorAll("[data-fit]").forEach((n) => {
+    if (n.closest('[data-parte-pagina="1"]') && n.dataset.parteFlujo === "1") return;
     const base = parseFloat(n.style.fontSize);
     if (!base) return;
     let f = 1;
@@ -73,6 +75,8 @@ export async function renderPdf({ html, css = "", pageSize = "A4", pageOrientati
 </html>`;
 
     await page.setContent(fullHtml, { waitUntil: "networkidle" });
+    await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(paginarParte, await page.$("body"));
     const pdf = await page.pdf({
       format: pageSize,
       landscape: pageOrientation === "landscape",

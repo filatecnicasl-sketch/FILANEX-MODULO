@@ -6,6 +6,14 @@ import { cargarClientesLigeros } from "../../lib/clientesLigeros.js";
 
 const campo = "input w-full";
 
+function fechaHoraInput(valor) {
+  if (!valor) return "";
+  const fecha = new Date(valor);
+  const hora = String(fecha.getHours()).padStart(2, "0");
+  const minutos = String(fecha.getMinutes()).padStart(2, "0");
+  return `${aFechaInput(fecha)}T${hora}:${minutos}`;
+}
+
 // Modal de préstamo de vehículo de cortesía. Se abre desde Taller → Cortesía
 // o desde una cita (con `inicial` se precargan cliente, teléfono y fecha).
 // El vehículo se busca por matrícula y el cliente se busca en la cartera o
@@ -37,6 +45,8 @@ export default function ModalPrestamoCortesia({ inicial, prestamo, onCerrar, onC
       vehiculoReparacionMatricula: p?.vehiculoReparacionMatricula ?? inicial?.matricula ?? "",
       vehiculoReparacionMarcaModelo: mm,
       vehiculoReparacionVIN: p?.vehiculoReparacionVIN ?? "",
+      fechaSalida: fechaHoraInput(p?.fechaSalida),
+      fechaDevolucion: fechaHoraInput(p?.fechaDevolucion),
       fechaPrevista: p?.fechaPrevista ? aFechaInput(new Date(p.fechaPrevista)) : (inicial?.fechaPrevista ?? ""),
       numeroOrden: p?.numeroOrden ?? "",
       kmSalida: p?.kmSalida ?? "",
@@ -63,6 +73,9 @@ export default function ModalPrestamoCortesia({ inicial, prestamo, onCerrar, onC
   const [ordenes, setOrdenes] = useState([]);
   const [form, setForm] = useState(prestamoAForm(prestamo));
   const [guardando, setGuardando] = useState(false);
+  const [contratoFirmado, setContratoFirmado] = useState(prestamo?.contratoFirmado);
+  const [operandoPdf, setOperandoPdf] = useState(false);
+  const urlContrato = `/api/taller/cortesia/${prestamo?._id}/contrato-firmado`;
   const [error, setError] = useState(null);
   const cierre = useCierreProtegido(onCerrar);
 
@@ -138,6 +151,47 @@ export default function ModalPrestamoCortesia({ inicial, prestamo, onCerrar, onC
     }));
   }
 
+  async function adjuntarContrato(event) {
+    const archivo = event.target.files?.[0];
+    event.target.value = "";
+    if (!archivo) return;
+    if (archivo.size > 15 * 1024 * 1024) {
+      setError("El PDF no puede superar 15 MB");
+      return;
+    }
+    setOperandoPdf(true);
+    setError(null);
+    try {
+      const datos = new FormData();
+      datos.append("archivo", archivo);
+      const respuesta = await fetch(urlContrato, { method: "POST", body: datos });
+      const contrato = await respuesta.json();
+      if (!respuesta.ok) throw new Error(contrato.error || "No se pudo adjuntar el contrato");
+      setContratoFirmado(contrato);
+    } catch (fallo) {
+      setError(fallo.message);
+    } finally {
+      setOperandoPdf(false);
+    }
+  }
+
+  async function descargarContrato() {
+    setOperandoPdf(true);
+    setError(null);
+    try {
+      const respuesta = await fetch(urlContrato);
+      if (!respuesta.ok) throw new Error("No se pudo descargar el contrato firmado");
+      const url = URL.createObjectURL(await respuesta.blob());
+      const enlace = Object.assign(document.createElement("a"), { href: url, download: contratoFirmado.nombre });
+      enlace.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (fallo) {
+      setError(fallo.message);
+    } finally {
+      setOperandoPdf(false);
+    }
+  }
+
   async function guardar(e) {
     e.preventDefault();
     setGuardando(true);
@@ -159,7 +213,11 @@ export default function ModalPrestamoCortesia({ inicial, prestamo, onCerrar, onC
         vehiculoReparacionMatricula: form.vehiculoReparacionMatricula || undefined,
         vehiculoReparacionMarcaModelo: form.vehiculoReparacionMarcaModelo || undefined,
         vehiculoReparacionVIN: form.vehiculoReparacionVIN || undefined,
-        fechaPrevista: form.fechaPrevista,
+        ...(!modoEdicion || form.fechaPrevista !== aFechaInput(new Date(prestamo.fechaPrevista)) ? { fechaPrevista: form.fechaPrevista } : {}),
+        ...(modoEdicion && form.fechaSalida !== fechaHoraInput(prestamo.fechaSalida) ? { fechaSalida: form.fechaSalida ? new Date(form.fechaSalida).toISOString() : null } : {}),
+        ...(modoEdicion && prestamo.estado === "devuelto" && form.fechaDevolucion !== fechaHoraInput(prestamo.fechaDevolucion)
+          ? { fechaDevolucion: form.fechaDevolucion ? new Date(form.fechaDevolucion).toISOString() : null } : {}),
+        ...(modoEdicion ? { versionFechas: prestamo.updatedAt } : {}),
         kmSalida: form.kmSalida || undefined,
         combustibleSalida:
           form.combustibleSalida !== "" && form.combustibleSalida != null
@@ -354,8 +412,8 @@ export default function ModalPrestamoCortesia({ inicial, prestamo, onCerrar, onC
               <input type="number" min="0" step="0.01" className={campo} value={form.participacionForfaitDiaria} onChange={(e) => actualizar("participacionForfaitDiaria", e.target.value)} />
             </div>
             <div>
-              <label className="text-sm text-slate-400 block mb-1">Devolución prevista *</label>
-              <input type="date" className={campo} value={form.fechaPrevista} onChange={(e) => actualizar("fechaPrevista", e.target.value)} min={aFechaInput(new Date())} required />
+              <label htmlFor="cortesia-prevista" className="text-sm text-slate-400 block mb-1">Devolución prevista *</label>
+              <input id="cortesia-prevista" type="date" className={campo} value={form.fechaPrevista} onChange={(e) => actualizar("fechaPrevista", e.target.value)} min={modoEdicion ? undefined : aFechaInput(new Date())} required />
             </div>
             <div>
               <label className="text-sm text-slate-400 block mb-1">KM salida</label>
@@ -436,9 +494,37 @@ export default function ModalPrestamoCortesia({ inicial, prestamo, onCerrar, onC
 
           {error && <p className="text-sm text-rose-400">{error}</p>}
 
+          {modoEdicion && (
+            <div className="space-y-3 rounded-xl border border-slate-700 p-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="text-sm text-slate-300">
+                  Salida real
+                  <input type="datetime-local" className={campo} value={form.fechaSalida} required onChange={(e) => actualizar("fechaSalida", e.target.value)} />
+                </label>
+                {prestamo.estado === "devuelto" && (
+                  <label className="text-sm text-slate-300">
+                    Devolución real
+                    <input type="datetime-local" className={campo} value={form.fechaDevolucion} required onChange={(e) => actualizar("fechaDevolucion", e.target.value)} />
+                  </label>
+                )}
+              </div>
+              {contratoFirmado?.id ? (
+                <button type="button" className="btn-ghost" disabled={operandoPdf || guardando} onClick={descargarContrato}>
+                  Descargar contrato firmado: {contratoFirmado.nombre}
+                </button>
+              ) : (
+                <label className="block text-sm text-slate-300">
+                  Adjuntar contrato firmado (PDF)
+                  <input type="file" accept="application/pdf,.pdf" className={campo} disabled={operandoPdf || guardando} onChange={adjuntarContrato} />
+                  <span className="text-xs text-slate-400">Se adjunta al seleccionar el archivo. No sustituye ningún contrato firmado.</span>
+                </label>
+              )}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={cierre.cerrar} className="btn-ghost">Cancelar</button>
-            <button type="submit" disabled={guardando || (!modoEdicion && cortesia.length === 0)} className="btn-primary disabled:opacity-50">
+            <button type="submit" disabled={guardando || operandoPdf || (!modoEdicion && cortesia.length === 0)} className="btn-primary disabled:opacity-50">
               {guardando ? "Guardando…" : (modoEdicion ? "Guardar cambios" : "Prestar")}
             </button>
           </div>

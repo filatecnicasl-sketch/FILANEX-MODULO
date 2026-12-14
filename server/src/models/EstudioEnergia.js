@@ -35,6 +35,7 @@ const estudioEnergiaSchema = new Schema(
     precioPotenciaVallePropuesta: { type: Number, default: 0 },
     costeAnualPropuesta: { type: Number, default: 0 }, // calculado o manual
 
+    comparativaPeriodo: Schema.Types.Mixed,
     ahorroAnual: { type: Number, default: 0 }, // actual - propuesta
     ahorroPorcentaje: { type: Number, default: 0 },
 

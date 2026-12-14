@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import CabeceraPagina from "../components/CabeceraPagina.jsx";
+import ConflictoCliente from "../components/ConflictoCliente.jsx";
 import { Avatar, EstadoVacio } from "../components/ui.jsx";
 import { IconEditar, IconBorrar, IconImprimir } from "../components/icons.jsx";
 import { imprimirFicha } from "../utils/imprimir.js";
@@ -51,6 +52,7 @@ function FormCliente({ inicial, onGuardado, onCerrar, modulos = [], grupos = [] 
   });
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState(null);
+  const [conflicto, setConflicto] = useState(null);
   const [tab, setTab] = useState("ficha");
   const [vehiculos, setVehiculos] = useState([]);
   const [cargandoVehiculos, setCargandoVehiculos] = useState(false);
@@ -109,8 +111,10 @@ function FormCliente({ inicial, onGuardado, onCerrar, modulos = [], grupos = [] 
 
   const poner = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
-  async function guardar(e) {
-    e.preventDefault();
+  async function guardar(e, motivo) {
+    e?.preventDefault();
+    if (guardando) return;
+    setConflicto(null);
     if (!form.nombre.trim()) return setError("El nombre es obligatorio");
     if (!form.nif.trim()) return setError("El NIF/CIF es obligatorio");
     setGuardando(true);
@@ -118,8 +122,9 @@ function FormCliente({ inicial, onGuardado, onCerrar, modulos = [], grupos = [] 
     try {
       const cuerpo = {
         nombre: form.nombre,
+        ...(motivo ? { confirmacionIdentidad: { motivo } } : {}),
         nif: form.nif,
-        grupo: form.grupo.trim() || undefined,
+        grupo: form.grupo.trim(),
         telefono: form.telefono,
         telefono2: form.telefono2,
         email: form.email,
@@ -145,7 +150,10 @@ function FormCliente({ inicial, onGuardado, onCerrar, modulos = [], grupos = [] 
         body: JSON.stringify(cuerpo),
       });
       const datos = await r.json();
-      if (!r.ok) throw new Error(datos.error || "No se pudo guardar");
+      if (!r.ok) {
+        if (r.status === 409) setConflicto(datos);
+        throw new Error(datos.error || "No se pudo guardar");
+      }
       // Cliente recién creado: subir la documentación elegida en el alta.
       if (!editando && datos._id && docsPend.length) {
         const cuerpoDocs = new FormData();
@@ -600,7 +608,8 @@ function FormCliente({ inicial, onGuardado, onCerrar, modulos = [], grupos = [] 
             </div>
           )}
 
-          {error && <p className="text-sm text-rose-400">{error}</p>}
+          {error && !conflicto && <p className="text-sm text-rose-600">{error}</p>}
+          <ConflictoCliente conflicto={conflicto} guardando={guardando} onConfirmar={motivo => guardar(null, motivo)} />
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={cierre.cerrar} className="btn-ghost">Cancelar</button>
             <button type="submit" disabled={guardando} className="btn-primary">
@@ -620,6 +629,7 @@ export default function ClientesPage() {
   const [aviso, setAviso] = useState(null);
   const [form, setForm] = useState(null); // null | VACIO | cliente
   const [importando, setImportando] = useState(false);
+  const [incluirArchivados, setIncluirArchivados] = useState(false);
   const [modulos, setModulos] = useState([]);
   const inputRef = useRef(null);
 
@@ -630,11 +640,11 @@ export default function ClientesPage() {
       .catch(() => setModulos([]));
   }, []);
 
-  async function cargar(busqueda = q) {
+  async function cargar(busqueda = q, archivados = incluirArchivados) {
     try {
       // completo=1: la ficha necesita el documento entero (IBAN, notas…);
       // sin él la API devuelve la lista ligera de los selectores.
-      const r = await fetch(`/api/clientes?completo=1&q=${encodeURIComponent(busqueda)}`);
+      const r = await fetch(`/api/clientes?completo=1&archivados=${archivados ? "1" : "0"}&q=${encodeURIComponent(busqueda)}`);
       const datos = await r.json();
       if (!r.ok) throw new Error(datos.error || "Error al cargar");
       setLista(datos);
@@ -681,10 +691,16 @@ export default function ClientesPage() {
   }
 
   async function borrar(c) {
-    if (!window.confirm(`¿Borrar el cliente "${c.nombre}"?`)) return;
+    if (!window.confirm(`¿Archivar el cliente "${c.nombre}"? Se conservarán su ficha y todos sus documentos e historial.`)) return;
     const r = await fetch(`/api/clientes/${c._id}`, { method: "DELETE" });
     if (r.ok) { invalidarClientesLigeros(); cargar(); }
-    else alert((await r.json()).error || "No se pudo borrar");
+    else alert((await r.json()).error || "No se pudo archivar");
+  }
+
+  async function restaurar(c) {
+    const r = await fetch(`/api/clientes/${c._id}/restaurar`, { method: "POST" });
+    if (r.ok) { invalidarClientesLigeros(); cargar(); }
+    else alert((await r.json()).error || "No se pudo restaurar");
   }
 
   return (
@@ -705,6 +721,7 @@ export default function ClientesPage() {
         <button onClick={() => inputRef.current?.click()} disabled={importando} className="btn-ghost mr-2">
           {importando ? "Importando…" : "Importar Excel"}
         </button>
+        <button type="button" className="btn-ghost mr-2" onClick={() => { const siguiente = !incluirArchivados; setIncluirArchivados(siguiente); cargar(q, siguiente); }}>{incluirArchivados ? "Ocultar archivados" : "Incluir archivados"}</button>
         <button onClick={() => setForm(VACIO)} className="btn-primary">Nuevo cliente</button>
       </CabeceraPagina>
 
@@ -754,7 +771,7 @@ export default function ClientesPage() {
                         <Avatar nombre={c.nombre} />
                         <div className="min-w-0">
                           <p className="font-medium text-[#0f172a] truncate">
-                            {c.nombre}
+                            {c.nombre}{c.archivado ? " · Archivado" : ""}{c.provisional ? " · Provisional" : ""}
                             {c.esAdministracionPublica && (
                               <span className="ml-2 text-[0.625rem] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-600 align-middle">
                                 FACe
@@ -840,13 +857,17 @@ export default function ClientesPage() {
                       >
                         <IconEditar />
                       </button>
-                      <button
-                        onClick={() => borrar(c)}
-                        title="Eliminar"
-                        className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-400/10 transition-colors"
-                      >
-                        <IconBorrar />
-                      </button>
+                      {c.archivado ? (
+                        <button onClick={() => restaurar(c)} className="btn-ghost">Restaurar</button>
+                      ) : (
+                        <button
+                          onClick={() => borrar(c)}
+                          title="Archivar conservando el histórico"
+                          className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-400/10 transition-colors"
+                        >
+                          <IconBorrar />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

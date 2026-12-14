@@ -24,6 +24,7 @@ export default function RecepcionRapida({ onCerrar, onCreada, citaInicial = null
   const [listo, setListo] = useState(false);
   const [buscaCita, setBuscaCita] = useState("");
   const [citaElegida, setCitaElegida] = useState(null);
+  const [personaRecepcion, setPersonaRecepcion] = useState(null);
   const [form, setForm] = useState({
     matricula: "",
     marca: "",
@@ -137,11 +138,11 @@ export default function RecepcionRapida({ onCerrar, onCreada, citaInicial = null
   // se limpia el anterior para no ofrecer presupuestos de otro.
   function elegirCita(c) {
     setCitaElegida(c);
+    setPersonaRecepcion(null);
     setBuscaCita("");
     const veh = vehiculos.find((v) => normalizar(v.matricula) === normalizar(c.matricula));
-    const cli =
-      clientes.find((x) => String(x._id) === String(veh?.cliente)) ??
-      clientes.find((x) => normalizar(x.nombre) === normalizar(c.clienteNombre));
+    const clienteCita = c.cliente?._id ?? c.cliente;
+    const cli = clientes.find((x) => String(x._id) === String(clienteCita ?? ""));
     setForm((f) => ({
       ...f,
       matricula: c.matricula || f.matricula,
@@ -157,6 +158,7 @@ export default function RecepcionRapida({ onCerrar, onCreada, citaInicial = null
 
   function quitarCita() {
     setCitaElegida(null);
+    setPersonaRecepcion(null);
   }
 
   // Al elegir cliente de la cartera se rellenan nombre y teléfono solos.
@@ -199,6 +201,7 @@ export default function RecepcionRapida({ onCerrar, onCreada, citaInicial = null
           reasignarCliente: reasignarCliente || undefined,
           // La orden hereda de la cita compañía, siniestro y franquicia.
           citaId: citaElegida?._id || undefined,
+          personaRecepcion: (personaRecepcion ?? citaElegida?.clienteNombre?.slice(0, 160))?.trim() || null,
         }),
       });
       const datos = await r.json();
@@ -374,6 +377,25 @@ export default function RecepcionRapida({ onCerrar, onCreada, citaInicial = null
               <input className={campo} value={form.telefono} onChange={(e) => actualizar("telefono", e.target.value)} />
             </div>
           </div>
+
+          <section className="space-y-1 rounded-xl border border-slate-200 p-3">
+            <label className="block text-sm" htmlFor="persona-recepcion-rapida">Persona que entrega el vehículo</label>
+            <input
+              id="persona-recepcion-rapida"
+              className={campo}
+              value={personaRecepcion ?? citaElegida?.clienteNombre?.slice(0, 160) ?? ""}
+              onChange={(event) => setPersonaRecepcion(event.target.value)}
+              maxLength={160}
+              autoComplete="off"
+              list="personas-recepcion-rapida"
+            />
+            <datalist id="personas-recepcion-rapida">
+              {(personaRecepcion?.trim().length >= 2 ? clientes.filter((cliente) => coincideBusqueda(personaRecepcion, cliente.nombre)).slice(0, 10) : []).map((cliente) => (
+                <option key={cliente._id} value={cliente.nombre} />
+              ))}
+            </datalist>
+            <p className="text-xs text-slate-500">Puedes escribir otro nombre sin crear una ficha ni cambiar la cita, el titular o la facturación.</p>
+          </section>
 
           {/* Presupuesto abierto del cliente: se incluye en la orden y sus
               líneas se cargan solas; el presupuesto queda aceptado. */}

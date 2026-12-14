@@ -13,6 +13,7 @@ export async function generarPdfFactura({ empresa, factura, cliente }) {
   const terminado = new Promise((resolve) => doc.on("end", resolve));
 
   const esBorrador = factura.estado === "borrador";
+  const destinatario = !esBorrador && factura.clienteFiscal ? factura.clienteFiscal : cliente;
 
   // Cabecera: emisor
   doc.fontSize(18).font("Helvetica-Bold").text(empresa.nombre ?? "");
@@ -34,8 +35,8 @@ export async function generarPdfFactura({ empresa, factura, cliente }) {
   doc.moveDown(2);
   doc.fontSize(10).font("Helvetica-Bold").text("Facturar a:", 50, 130);
   doc.font("Helvetica").fontSize(10);
-  doc.text(cliente?.nombre ?? "");
-  if (cliente?.nif) doc.text(`NIF: ${cliente.nif}`);
+  doc.text(destinatario?.nombre ?? "");
+  if (destinatario?.nif) doc.text(`NIF: ${destinatario.nif}`);
 
   // Tabla de líneas. Si alguna línea tiene descuento, se añade la columna
   // Dto% y el importe sale neto (cantidad × precio × (1 - dto/100)).

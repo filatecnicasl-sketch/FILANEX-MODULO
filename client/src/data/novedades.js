@@ -4,6 +4,72 @@
 // tipos: "nuevo" | "mejora" | "correccion" | "seguridad"
 
 export const CAMBIOS = [
+  { fecha: "2026-12-04", tipo: "correccion", titulo: "Presupuestos: vencimiento según forma de pago", detalle: "La factura borrador creada desde un presupuesto respeta el método de pago predeterminado y sus plazos; si no tiene plazos, vence el mismo día." },
+  { fecha: "2026-12-04", tipo: "nuevo", titulo: "Carpintería: fichas y hoja de fabricación", detalle: "Los trabajos reúnen cliente, medidas, materiales, costes, instrucciones y archivos. Se pueden consultar por estado, imprimir y archivar conservando el historial. Añadir materiales no modifica existencias ni genera pedidos." },
+  { fecha: "2026-11-30", tipo: "mejora", titulo: "Energía: comparar una oferta con la misma factura", detalle: "Para seis periodos, Estudios simula el coste de la oferta para los días y consumos de la factura. Si faltan datos, no muestra ahorro." },
+  {
+    fecha: "2026-11-30",
+    tipo: "mejora",
+    titulo: "Energía: guarda el desglose de la factura de luz",
+    detalle:
+      "Revisa los precios e importes de potencia, energía y red por periodo, junto con los otros cargos e impuestos. El desglose revisado queda en el suministro y se puede consultar como referencia en Estudios.",
+  },
+  {
+    fecha: "2026-11-20",
+    tipo: "seguridad",
+    titulo: "Clientes: excepciones de identidad con datos diferenciadores",
+    detalle:
+      "Una justificación de otra persona ya no basta para repetir fichas coincidentes sin datos que las distingan. Se requieren NIF válidos diferentes o teléfonos contrastados sin coincidencias entre ambas fichas. Las excepciones conservan una clave única para rechazar altas simultáneas repetidas. Los conflictos mantienen abierto el formulario y no unen ni borran fichas antiguas. Estos controles se aplican también al editar y a las altas desde otros módulos.",
+  },
+  {
+    fecha: "2026-11-20",
+    tipo: "correccion",
+    titulo: "Citas: búsqueda conjunta de citas normales y peritajes",
+    detalle:
+      "Al buscar por cliente, matrícula u otro dato en Taller → Citas se incluyen citas normales y de peritaje desde cualquiera de las dos pestañas, también fuera del periodo visible. La columna Tipo distingue cada resultado y al abrirlo conserva su tipo original. Al borrar la búsqueda, las pestañas vuelven a mostrar sus agendas separadas. Esta mejora no une fichas de clientes ni cambia sus vínculos históricos.",
+  },
+  {
+    fecha: "2026-11-19",
+    tipo: "seguridad",
+    titulo: "Identidad de clientes y conservación del historial",
+    detalle:
+      "Las altas y cambios de identidad revisan el NIF y las posibles coincidencias antes de crear otra ficha. Las coincidencias muestran los números de cliente y no fusionan personas automáticamente. Los vínculos de taller se comprueban dentro de la empresa; corregir un titular requiere una acción específica con motivo, sin reescribir los documentos anteriores. Archivar clientes, vehículos, citas, órdenes y préstamos conserva sus fichas y relaciones en lugar de eliminarlas; los préstamos activos requieren devolución. Las fichas antiguas dudosas necesitan revisión: esta mejora no consolida ni corrige datos históricos automáticamente.",
+  },
+  {
+    fecha: "2026-11-10",
+    tipo: "correccion",
+    titulo: "Menú lateral: Compatible VeriFactu",
+    detalle:
+      "El menú lateral muestra «Compatible VeriFactu», igual que la cabecera, también al plegarlo. Esta indicación de compatibilidad no significa que el envío a la AEAT esté activo; no se ha cambiado la configuración fiscal ni el funcionamiento de los envíos.",
+  },
+  {
+    fecha: "2026-11-09",
+    tipo: "correccion",
+    titulo: "Series: próximos números del contador real",
+    detalle:
+      "Ajustes → Series consulta ahora la numeración real de facturas, presupuestos, pedidos y albaranes, en lugar de mostrar valores antiguos. Los números son automáticos y no se editan manualmente. Las facturas muestran el ejercicio actual. Consultar o guardar la configuración no consume ni reinicia números y no modifica documentos emitidos. Si se emiten documentos desde otra pestaña, vuelve a entrar para actualizar la consulta.",
+  },
+  {
+    fecha: "2026-11-09",
+    tipo: "correccion",
+    titulo: "Taller: rectificaciones, matrículas e impresión completa",
+    detalle:
+      "Al vaciar campos opcionales y guardar una orden, los datos borrados ya no reaparecen. Cambiar de vehículo actualiza matrícula e historial. Los selectores de clientes permiten buscar por matrícula de los vehículos vinculados; los vehículos sin ficha enlazada se identifican, sin asociarlos automáticamente por nombre. Los partes continúan en páginas numeradas cuando el texto o las líneas de detalle no caben, sin limitarse a las filas del diseño. Las altas incompletas de clientes o vehículos impiden cerrar la orden al guardar.",
+  },
+  {
+    fecha: "2026-11-09",
+    tipo: "correccion",
+    titulo: "Formatos: guardado ordenado y errores visibles",
+    detalle:
+      "Los cambios del mismo formato se guardan en orden para evitar errores por peticiones simultáneas. El editor indica si está guardando o si hay un fallo, conserva una copia local cuando es posible y avisa antes de cerrar con cambios pendientes. Si otra sesión modificó el formato, se muestra el conflicto en lugar de sobrescribirla. También se admite guardar elementos de línea.",
+  },
+  {
+    fecha: "2026-11-09",
+    tipo: "mejora",
+    titulo: "Órdenes de taller: una sola opción de impresión",
+    detalle:
+      "El menú de impresora de las órdenes, en Tablero y Lista, queda únicamente con «Trabajos a realizar». Utiliza el formato de ese nombre de cada empresa o, si no existe, su parte predeterminado. Se retiran las otras opciones del menú sin borrar los formatos guardados. Para guardar un PDF se puede elegir «Guardar como PDF» en el diálogo de impresión.",
+  },
   {
     fecha: "2026-11-18",
     tipo: "mejora",

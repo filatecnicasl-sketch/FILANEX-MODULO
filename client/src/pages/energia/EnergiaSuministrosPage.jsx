@@ -4,9 +4,10 @@ import CabeceraPagina from "../../components/CabeceraPagina.jsx";
 import { InputBusqueda, coincideBusqueda } from "../../components/ui.jsx";
 import SelectorContacto from "../../components/SelectorContacto.jsx";
 import { IconEditar, IconBorrar, IconFirma, IconGraficas, IconComparativas } from "../../components/icons.jsx";
+import DetalleFacturaLuz from "./DetalleFacturaLuz.jsx";
 import ModalImportarEnergia from "./ModalImportarEnergia.jsx";
 import ModalConsumos from "./ModalConsumos.jsx";
-import { cargarClientesLigeros } from "../../lib/clientesLigeros.js";
+import { cargarClientesLigeros, invalidarClientesLigeros } from "../../lib/clientesLigeros.js";
 import { urlApiConSesion } from "../../lib/sesion.js";
 import { comprimirArchivos } from "../../utils/comprimir-imagen.js";
 
@@ -31,6 +32,27 @@ const ETIQUETA_ESTADO = {
   en_tramite: "En trámite",
   baja: "Baja",
 };
+
+const esTarifaSeisPeriodos = (tarifa, potencias) => /^(3\.|6\.)/.test(tarifa?.trim() ?? "") || (!tarifa?.trim() && potencias?.some((kw) => Number(kw) > 0));
+const formatoKw = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 6 });
+
+function PotenciasSuministro({ suministro }) {
+  if (suministro.tipo !== "luz") return "—";
+  const seis = esTarifaSeisPeriodos(suministro.tarifa, suministro.potencias);
+  const valores = seis
+    ? Array.from({ length: 6 }, (_, indice) => suministro.potencias?.[indice])
+    : [suministro.potenciaPunta, suministro.potenciaValle];
+  return (
+    <div className={`grid gap-x-3 gap-y-1 ${seis ? "grid-cols-3" : "grid-cols-2"}`}>
+      {valores.map((kw, indice) => (
+        <span key={indice} className="whitespace-nowrap">
+          <span className="text-slate-400">P{indice + 1}:</span>{" "}
+          {Number(kw) > 0 ? `${formatoKw.format(kw)} kW` : "—"}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 function Badge({ tono, children }) {
   return (
@@ -233,11 +255,11 @@ export default function EnergiaSuministrosPage() {
       canalDistribucion: form.canalDistribucionId || null,
       direccion: { calle: form.calle, cp: form.cp, ciudad: form.ciudad, provincia: form.provincia },
       tarifa: form.tarifa,
-      potenciaPunta: esAltaTension ? 0 : form.potenciaPunta,
-      potenciaValle: esAltaTension ? 0 : form.potenciaValle,
+      potenciaPunta: esAltaTension ? 0 : String(form.potenciaPunta).replace(",", "."),
+      potenciaValle: esAltaTension ? 0 : String(form.potenciaValle).replace(",", "."),
       // 3.0TD/6.XTD: potencias por periodo (P1…P6); en 2.0TD no se envía.
       potencias: esLuz && esAltaTension
-        ? (form.potencias ?? []).map((p) => Number(p) || 0)
+        ? (form.potencias ?? []).map((kw) => Number(String(kw).replace(",", ".")) || 0)
         : [],
       consumoAnual: form.consumoAnual,
       presupuestoAnual: form.presupuestoAnual,
@@ -345,7 +367,7 @@ export default function EnergiaSuministrosPage() {
   const esLuz = form.tipo === "luz";
   // Tarifas de alta tensión (3.0TD, 6.XTD): 6 potencias P1…P6 (propuesta
   // ROLUSUR 16/10). En 2.0TD se siguen usando punta/valle.
-  const esAltaTension = /^(3\.|6\.)/.test((form.tarifa ?? "").trim());
+  const esAltaTension = esTarifaSeisPeriodos(form.tarifa, form.potencias);
 
   return (
     <CabeceraPagina titulo="Suministros" descripcion="Puntos de suministro (CUPS) de luz y gas de tus clientes.">
@@ -404,7 +426,7 @@ export default function EnergiaSuministrosPage() {
                   <th>Comercializadora</th>
                   <th>Canal</th>
                   <th>Tarifa</th>
-                  <th className="num">Potencia</th>
+                  <th className="num">Potencia contratada</th>
                   <th className="num" title="Coste medio de los últimos 12 meses: factura ÷ kWh. Los más caros son candidatos a estudio de ahorro">€/kWh (12 m.)</th>
                   <th>Alta</th>
                   <th>Creado</th>
@@ -445,16 +467,7 @@ export default function EnergiaSuministrosPage() {
                         <p className="text-xs text-slate-500">{Number(s.consumoAnual).toLocaleString("es-ES")} kWh/año</p>
                       )}
                     </td>
-                    <td className="num text-slate-300 whitespace-nowrap">
-                      {s.tipo === "luz"
-                        ? s.potencias?.length
-                          ? s.potencias.map((p) => `${p} kW`).join(" / ")
-                          : [s.potenciaPunta, s.potenciaValle].filter((p) => Number(p) > 0).map((p) => `${p} kW`).join(" / ") || "—"
-                        : "—"}
-                      {s.potencias?.length > 0 && (
-                        <p className="text-xs text-slate-500">P1–P{s.potencias.length}</p>
-                      )}
-                    </td>
+                    <td className="num text-slate-300"><PotenciasSuministro suministro={s} /></td>
                     <td className="num whitespace-nowrap">
                       {s.costeMedioKwh ? (
                         <span
@@ -535,7 +548,14 @@ export default function EnergiaSuministrosPage() {
           clientes={clientes}
           comercializadoras={comercializadoras}
           onGuardado={() => {
+            invalidarClientesLigeros();
+            cargarClientesLigeros().then(setClientes).catch(() => {});
+            fetch("/api/energia/comercializadoras")
+              .then((r) => r.ok ? r.json() : null)
+              .then((datos) => { if (Array.isArray(datos)) setComercializadoras(datos); })
+              .catch(() => {});
             setImportar(false);
+            setModal(false);
             cargar();
           }}
           onCerrar={() => setImportar(false)}
@@ -546,7 +566,7 @@ export default function EnergiaSuministrosPage() {
         <ModalConsumos suministro={consumosDe} onCerrar={() => setConsumosDe(null)} />
       )}
 
-      {modal && (
+      {modal && !importar && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setModal(false)}>
           <form
             className="panel max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4"
@@ -556,6 +576,12 @@ export default function EnergiaSuministrosPage() {
             <h2 className="text-lg font-bold text-white">
               {editando ? `Editar ${editando.cups}` : "Nuevo suministro"}
             </h2>
+            {!editando && (
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" className="btn-primary" onClick={() => setImportar(true)}>Leer factura (IA)</button>
+                <p className="text-sm text-slate-500">Carga un PDF, foto o captura para revisar y guardar el suministro, el titular y la comercializadora. También puedes rellenarlo a mano.</p>
+              </div>
+            )}
 
             <div className="grid sm:grid-cols-3 gap-3">
               <label className="text-sm text-slate-400 sm:col-span-2">
@@ -765,6 +791,8 @@ export default function EnergiaSuministrosPage() {
               Notas
               <textarea value={form.notas} onChange={poner("notas")} className="input" rows={2} />
             </label>
+
+            {editando?.facturaDetalle && form.tipo === "luz" && <DetalleFacturaLuz detalle={editando.facturaDetalle} />}
 
             <div className="rounded-xl border border-slate-600/40 p-4">
               <p className="text-sm font-semibold text-slate-300 mb-1">Documentación</p>

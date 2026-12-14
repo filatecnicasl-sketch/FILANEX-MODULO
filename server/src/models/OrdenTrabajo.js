@@ -1,17 +1,39 @@
 import { Schema } from "mongoose";
 import { modeloTenant } from "./tenant.js";
+import { protegerRelacionesTaller } from "../services/integridadTaller.js";
+import { impedirBorradoFisico } from "../services/referenciasEntidad.js";
 import { lineaSchema } from "./FacturaVenta.js";
 
 export const ESTADOS_OT = ["recepcion", "en_curso", "finalizado", "entregado"];
 
+export const MEDIOS_PAGO_FRANQUICIA = ["efectivo", "tarjeta", "transferencia", "bizum", "otro"];
+
+const registroRecepcionSchema = new Schema({
+  nombre: String,
+  documento: String,
+  domicilio: String,
+  telefono: String,
+  revision: String,
+  cambios: [{ _id: false, fecha: Date, usuario: String, cuenta: String, campos: [String] }],
+}, { _id: false });
+
 const ordenTrabajoSchema = new Schema(
   {
+    registroRecepcion: { type: registroRecepcionSchema, select: false },
     numero: { type: String, required: true, unique: true }, // OT-000001
     vehiculo: { type: Schema.Types.ObjectId, ref: "Vehiculo", index: true },
     matricula: { type: String, required: true, uppercase: true, trim: true, index: true },
     cliente: { type: Schema.Types.ObjectId, ref: "Cliente", index: true },
     clienteNombre: String,
     telefono: String,
+    citaRecepcion: {
+      cita: { type: Schema.Types.ObjectId, ref: "Cita" },
+      nombre: String,
+      fecha: Date,
+      hora: String,
+    },
+    personaRecepcion: { type: String, trim: true, maxlength: 160 },
+    personaRecogida: { type: String, trim: true, maxlength: 160 },
     trabajos: { type: [String], default: [] }, // Chapa, Pintura, Mecánica...
     motivo: String, // descripción del trabajo
     notasInternas: String, // no salen en impresos
@@ -69,6 +91,7 @@ const ordenTrabajoSchema = new Schema(
     // Franquicia del seguro (€, IVA incluido) a cargo del cliente. Al
     // facturar a la aseguradora se descuenta con una línea negativa.
     franquicia: { type: Number, default: 0 },
+    medioPagoFranquicia: { type: String, enum: MEDIOS_PAGO_FRANQUICIA },
     facturarA: { type: String, enum: ["cliente", "aseguradora"], default: "cliente" },
     factura: { type: Schema.Types.ObjectId, ref: "FacturaVenta", index: true },
     numeroFactura: String, // se rellena al emitir la factura
@@ -103,5 +126,8 @@ const ordenTrabajoSchema = new Schema(
 ordenTrabajoSchema.index({ estado: 1, createdAt: -1 });
 ordenTrabajoSchema.index({ cliente: 1, createdAt: -1 });
 ordenTrabajoSchema.index({ matricula: 1, createdAt: -1 });
+
+protegerRelacionesTaller(ordenTrabajoSchema, "orden");
+impedirBorradoFisico(ordenTrabajoSchema);
 
 export default modeloTenant("OrdenTrabajo", ordenTrabajoSchema);

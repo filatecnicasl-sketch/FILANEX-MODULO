@@ -114,7 +114,9 @@ async function datosFacturaVenta(id) {
   const f = await FacturaVenta.findById(id).populate("cliente").lean();
   if (!f) throw new Error("Factura no encontrada");
   const emp = await datosEmpresa();
-  const c = f.cliente ?? {};
+  const c = f.estado !== "borrador" && f.clienteFiscal
+    ? { ...(f.cliente ?? {}), nombre: f.clienteFiscal.nombre ?? "", nif: f.clienteFiscal.nif ?? "", direccion: f.clienteFiscal.direccion ?? {} }
+    : f.cliente ?? {};
   const todas = f.lineas ?? [];
   const conDto = todas.some((l) => (Number(l.descuento) || 0) > 0);
 

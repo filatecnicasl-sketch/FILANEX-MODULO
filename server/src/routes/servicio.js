@@ -333,20 +333,9 @@ router.post("/ordenes/:id/facturar", async (req, res, next) => {
       return res.status(400).json({ error: "La orden no tiene líneas de facturación" });
     }
 
-    // Cliente: el vinculado o alta mínima por nombre (misma filosofía que el OCR).
-    let clienteId = orden.cliente;
-    if (!clienteId) {
-      const nombre = orden.clienteNombre?.trim();
-      if (!nombre) {
-        return res.status(400).json({ error: "La orden no tiene cliente: asígnale uno antes de facturar" });
-      }
-      const cliente = await Cliente.findOneAndUpdate(
-        { nombre },
-        { nombre },
-        { new: true, upsert: true, setDefaultsOnInsert: true }
-      );
-      clienteId = cliente._id;
-      orden.cliente = clienteId;
+    const clienteId = orden.cliente;
+    if (!clienteId || !(await Cliente.exists({ _id: clienteId, archivado: { $ne: true } }))) {
+      return res.status(409).json({ error: "Selecciona una ficha de cliente activa en la orden antes de facturar. No se identifica ni crea un cliente por su nombre." });
     }
 
     const empresa = await Empresa.findOne();

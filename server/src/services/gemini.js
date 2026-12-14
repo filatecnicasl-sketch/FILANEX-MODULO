@@ -131,6 +131,7 @@ async function generarConCliente({ ai, contents, esquema, modelos, timeoutMs, mo
           model: modelo,
           contents,
           config: {
+            temperature: 0,
             responseMimeType: "application/json",
             responseSchema: esquema,
             abortSignal: ctrl.signal,

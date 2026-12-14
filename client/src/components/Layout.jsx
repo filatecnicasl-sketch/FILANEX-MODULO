@@ -19,6 +19,8 @@ import AvisoMantenimiento from "./AvisoMantenimiento.jsx";
 import PendientesSubida from "./PendientesSubida.jsx";
 import BotonActualizar from "./BotonActualizar.jsx";
 import { cerrarSesion, enModoSoporte, empresaSoporte, esSuperAdmin, payloadToken, rolUsuario, salirDeSoporte } from "../lib/sesion.js";
+import { usePermisos } from "../lib/usePermisos.js";
+import { puedeVerRuta, primeraRutaPermitida } from "../lib/permisos.js";
 
 // Nodo de la barra superior donde CabeceraPagina inserta (portal) el
 // título de la página. Los botones de acción van en el propio contenido.
@@ -115,6 +117,14 @@ const gruposBase = [
 
 // Grupos ligados a módulos activables (licencias): se insertan antes de Sistema.
 const gruposModulos = {
+  carpinteria: {
+    titulo: "Carpintería",
+    Icono: IconArticulos,
+    items: [
+      { to: "/carpinteria", etiqueta: "Trabajos", fin: true, Icono: IconOrdenes, tono: "amber" },
+      { to: "/ayuda/carpinteria", etiqueta: "Ayuda carpintería", fin: true, Icono: IconAyuda, tono: "slate" },
+    ],
+  },
   taller: {
     titulo: "Taller",
     Icono: IconTaller,
@@ -314,7 +324,13 @@ export default function Layout() {
   const modulos = empresa?.modulos ?? [];
   const esUsuarioAdmin = rolUsuario() === "admin";
   const esUsuarioSuperAdmin = esSuperAdmin();
-  const grupos = [
+  // Secciones que el administrador ha permitido a este usuario (null = todas).
+  // Mientras se consultan, un usuario sin rol admin solo ve lo libre.
+  const permisosCargados = usePermisos();
+  const permisos = permisosCargados === undefined && !esUsuarioAdmin && !esUsuarioSuperAdmin
+    ? []
+    : permisosCargados;
+  const gruposCompletos = [
     ...gruposBase.slice(0, 5),
     ...Object.entries(gruposModulos)
       .filter(([clave]) => modulos.includes(clave))
@@ -325,6 +341,14 @@ export default function Layout() {
     gruposBase.find((g) => g.titulo === "Inicio"),
     gruposBase.find((g) => g.titulo === "Ayuda"),
   ].filter(Boolean);
+  // Con permisos limitados solo quedan los grupos y entradas autorizados.
+  const grupos = Array.isArray(permisos)
+    ? gruposCompletos
+        .map((g) => (g.items ? { ...g, items: g.items.filter((i) => puedeVerRuta(permisos, i.to)) } : g))
+        .filter((g) => !g.items || g.titulo === "Ayuda" || g.items.some((i) => !i.to.startsWith("/ayuda/")))
+        .filter((g) => g.directo ? puedeVerRuta(permisos, g.directo) : g.items.length > 0)
+    : gruposCompletos;
+  const sinAcceso = Array.isArray(permisosCargados) && !puedeVerRuta(permisosCargados, pathname);
 
   // Al cambiar de página, se abre el grupo que la contiene.
   useEffect(() => {
@@ -538,7 +562,9 @@ export default function Layout() {
       <div className="flex-1 min-w-0 flex flex-col">
         {entorno && entorno !== "produccion" && (
           <div className="no-print shrink-0 bg-amber-400 text-amber-950 text-center text-xs sm:text-sm font-bold tracking-wide py-1.5 px-3">
-            ENTORNO LOCAL — PRUEBAS · los datos de aquí NO son los reales (los reales están en app.filanex.es)
+            {entorno === "demo"
+              ? "DEMO DE PRUEBAS — Estás en una copia independiente. Los cambios realizados aquí no afectan al programa real."
+              : "ENTORNO LOCAL — PRUEBAS · los datos de aquí NO son los reales (los reales están en app.filanex.es)"}
           </div>
         )}
         {empresa?.demo && (
@@ -643,18 +669,30 @@ export default function Layout() {
         <div className={`relative flex-1 ${amplia ? "" : "tema-claro"}`}>
           <CabeceraContext.Provider value={{ slotTitulo }}>
             <main className={`relative ${amplia ? "" : "px-3 py-4 sm:px-6 sm:py-6 max-w-[100rem] w-full"}`}>
-              <Outlet />
+              {permisosCargados === undefined ? null : sinAcceso ? (
+                <div className="panel max-w-xl p-6">
+                  <h2 className="text-lg font-bold text-slate-900 mb-2">No tienes acceso a esta sección</h2>
+                  <p className="text-sm text-slate-600 mb-4">
+                    El administrador no te ha dado permiso para entrar aquí. Si lo necesitas, pídeselo.
+                  </p>
+                  <Link to={primeraRutaPermitida(permisosCargados, modulos)} className="btn-primary inline-block">
+                    Ir a mi sección
+                  </Link>
+                </div>
+              ) : (
+                <Outlet />
+              )}
             </main>
           </CabeceraContext.Provider>
         </div>
       </div>
       {/* Aviso de llamada entrante de la centralita IP (global, flotante) */}
-      <LlamadaEntrante />
+      {(!Array.isArray(permisos) || permisos.includes("telefonia")) && <LlamadaEntrante />}
       {/* Respuesta del equipo FILANEX a las propuestas del usuario (salta
           en la pantalla principal hasta que se lee) */}
       <AvisoRespuestaPropuestas />
       {/* Asistente IA: solo si la empresa tiene el módulo contratado */}
-      {modulos.includes("asistente") && <AsistenteChat />}
+      {modulos.includes("asistente") && (!Array.isArray(permisos) || permisos.includes("asistente")) && <AsistenteChat />}
     </div>
   );
 }

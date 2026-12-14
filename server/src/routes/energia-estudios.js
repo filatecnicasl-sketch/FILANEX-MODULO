@@ -5,6 +5,8 @@ import Comercializadora from "../models/Comercializadora.js";
 import CampanaPrecios from "../models/CampanaPrecios.js";
 import Tramite from "../models/Tramite.js";
 import { extraerFacturaEnergia } from "../services/ocr-gemini.js";
+import { compararFacturaLuz, esTarifaSeisPeriodos } from "../services/comparar-factura-luz.js";
+import { avisosDetalleFactura, detalleDesdeOcr } from "../services/factura-luz-detalle.js";
 import { uploadMemoria } from "../middleware/upload.js";
 import { contextoTrasSubida } from "../middleware/empresa.js";
 
@@ -25,35 +27,46 @@ function limpiar(body) {
   const texto = ["tipo", "comercializadoraActual", "tarifaActual", "tarifaPropuesta", "notas"];
   for (const c of texto) if (body[c] !== undefined) datos[c] = body[c];
   for (const n of NUMERICOS) {
-    if (body[n] !== undefined) datos[n] = Math.max(0, Number(body[n]) || 0);
+    if (body[n] !== undefined) datos[n] = body[n] == null || body[n] === "" ? null : Math.max(0, Number(body[n]) || 0);
   }
   return datos;
 }
 
 // Recalcula costes y ahorro. Si hay componentes, el coste sale de ellos;
 // si no, se respeta el coste anual tecleado a mano (factura real).
-function recalcular(datos, previo = {}) {
+const vaPorPeriodos = (estudio) => estudio.tipo === "luz" && esTarifaSeisPeriodos(estudio.tarifaActual);
+
+function recalcular(datos, previo = {}, comparativa) {
   const m = { ...previo, ...datos };
-  const hayComponentesActual = (m.consumoAnual > 0 && m.precioEnergiaActual > 0);
-  const hayComponentesPropuesta = (m.consumoAnual > 0 && m.precioEnergiaPropuesta > 0);
-  if (hayComponentesActual && datos.costeAnualActual === undefined) {
-    m.costeAnualActual = calcularCosteAnual(
-      m.consumoAnual, m.precioEnergiaActual,
-      m.potenciaPunta, m.precioPotenciaPuntaActual,
-      m.potenciaValle, m.precioPotenciaValleActual
-    );
+  if (vaPorPeriodos(m)) {
+    if (comparativa !== undefined || !m.comparativaPeriodo) {
+      m.comparativaPeriodo = compararFacturaLuz(comparativa?.factura, comparativa?.oferta);
+    }
+    m.costeAnualActual = null;
+    m.costeAnualPropuesta = null;
+    m.ahorroAnual = null;
+    m.ahorroPorcentaje = null;
+    return m;
   }
-  if (hayComponentesPropuesta && datos.costeAnualPropuesta === undefined) {
-    m.costeAnualPropuesta = calcularCosteAnual(
-      m.consumoAnual, m.precioEnergiaPropuesta,
-      m.potenciaPunta, m.precioPotenciaPuntaPropuesta,
-      m.potenciaValle, m.precioPotenciaVallePropuesta
-    );
+  m.comparativaPeriodo = undefined;
+  for (const sufijo of ["Actual", "Propuesta"]) {
+    const campo = "costeAnual" + sufijo;
+    const tarifa = m["tarifa" + sufijo];
+    if (m.tipo === "luz" && esTarifaSeisPeriodos(tarifa)) {
+      m[campo] = null;
+      continue;
+    }
+    if (m[campo] > 0) continue;
+    const energia = m["precioEnergia" + sufijo];
+    const punta = m["precioPotenciaPunta" + sufijo];
+    const valle = m["precioPotenciaValle" + sufijo];
+    m[campo] = m.consumoAnual > 0 && energia > 0 && (m.tipo === "gas" ||
+      (m.potenciaPunta > 0 && m.potenciaValle > 0 && punta > 0 && valle > 0))
+      ? calcularCosteAnual(m.consumoAnual, energia, m.potenciaPunta, punta, m.potenciaValle, valle) : null;
   }
-  m.ahorroAnual = Math.round(((m.costeAnualActual || 0) - (m.costeAnualPropuesta || 0)) * 100) / 100;
-  m.ahorroPorcentaje = m.costeAnualActual > 0
-    ? Math.round((m.ahorroAnual / m.costeAnualActual) * 1000) / 10
-    : 0;
+  m.ahorroAnual = m.costeAnualActual > 0 && m.costeAnualPropuesta > 0
+    ? Math.round((m.costeAnualActual - m.costeAnualPropuesta) * 100) / 100 : null;
+  m.ahorroPorcentaje = m.ahorroAnual != null ? Math.round(m.ahorroAnual / m.costeAnualActual * 1000) / 10 : null;
   return m;
 }
 
@@ -112,6 +125,7 @@ router.get("/desde-suministro/:id", async (req, res, next) => {
       consumoAnual: s.consumoAnual,
       potenciaPunta: s.potenciaPunta,
       potenciaValle: s.potenciaValle,
+      facturaDetalle: s.facturaDetalle,
     });
   } catch (err) {
     next(err);
@@ -158,6 +172,8 @@ router.post("/ocr", subida.single("documento"), contextoTrasSubida, async (req, 
     if (!dias && extraccion.periodoDesde && extraccion.periodoHasta) {
       dias = Math.round((new Date(extraccion.periodoHasta) - new Date(extraccion.periodoDesde)) / 86400000);
     }
+    const facturaDetalle = detalleDesdeOcr(extraccion);
+    avisos.push(...avisosDetalleFactura(facturaDetalle));
     const importe = Number(extraccion.importeTotal) || 0;
     const costeAnualActual =
       importe > 0 && dias >= 20 && dias <= 400
@@ -182,6 +198,7 @@ router.post("/ocr", subida.single("documento"), contextoTrasSubida, async (req, 
         potenciaValle: extraccion.potenciaValle ?? existente?.potenciaValle ?? null,
         costeAnualActual,
       },
+      facturaDetalle,
       factura: {
         importeTotal: importe,
         diasPeriodo: dias,
@@ -196,17 +213,21 @@ router.post("/ocr", subida.single("documento"), contextoTrasSubida, async (req, 
   }
 });
 
+router.post("/comparar-periodo", (req, res) => {
+  res.json(compararFacturaLuz(req.body.factura, req.body.oferta));
+});
+
 router.post("/", async (req, res, next) => {
   try {
     const datos = limpiar(req.body);
     if (req.body.suministro) datos.suministro = req.body.suministro;
     if (req.body.cliente) datos.cliente = req.body.cliente;
     if (req.body.comercializadora) datos.comercializadora = req.body.comercializadora;
-    if (!datos.comercializadora) {
+    if (!datos.comercializadora && !vaPorPeriodos(datos)) {
       return res.status(400).json({ error: "Elige la comercializadora de la propuesta" });
     }
     await denormalizar(datos);
-    const m = recalcular(datos);
+    const m = recalcular(datos, {}, req.body.comparativaPeriodo);
     const estudio = await EstudioEnergia.create(m);
     res.status(201).json(estudio);
   } catch (err) {
@@ -227,7 +248,8 @@ router.put("/:id", async (req, res, next) => {
     if (req.body.cliente !== undefined) datos.cliente = req.body.cliente || undefined;
     if (req.body.comercializadora !== undefined) datos.comercializadora = req.body.comercializadora || undefined;
     await denormalizar(datos);
-    const m = recalcular(datos, estudio.toObject());
+    const m = recalcular(datos, estudio.toObject(), req.body.comparativaPeriodo);
+    if (m.comparativaPeriodo && (!m.comparativaPeriodo.resultado || !m.comercializadora) && m.estado === "enviado") m.estado = "borrador";
     Object.assign(estudio, m);
     await estudio.save();
     res.json(estudio);
@@ -245,10 +267,16 @@ router.post("/comparar", async (req, res, next) => {
   try {
     const tipo = req.body.tipo || "luz";
     const consumo = Number(req.body.consumoAnual) || 0;
+    if (tipo === "luz" && esTarifaSeisPeriodos(req.body.tarifaActual)) {
+      return res.status(400).json({ error: "Las campañas actuales no admiten la comparación por seis periodos. Introduce la oferta por periodo." });
+    }
     const pPunta = Number(req.body.potenciaPunta) || 0;
     const pValle = Number(req.body.potenciaValle) || 0;
     const costeActual = Number(req.body.costeAnualActual) || 0;
 
+    if (!(costeActual > 0 && consumo > 0) || (tipo === "luz" && !(pPunta > 0 && pValle > 0))) {
+      return res.status(400).json({ error: "Completa la situación actual antes de comparar campañas" });
+    }
     const campanas = await CampanaPrecios.find({ estado: "publicada", tipo })
       .populate("comercializadora")
       .lean();
@@ -256,7 +284,9 @@ router.post("/comparar", async (req, res, next) => {
     const opciones = [];
     for (const c of campanas) {
       const com = c.comercializadora;
-      if (!com) continue;
+      if (!com || !(c.precioEnergia > 0) || c.mantenimiento > 0 || c.descuento?.trim() ||
+          (tipo === "luz" && (esTarifaSeisPeriodos(c.tarifa) || !(c.precioPotenciaPunta > 0 && c.precioPotenciaValle > 0) ||
+            [c.precioEnergiaPunta, c.precioEnergiaLlano, c.precioEnergiaValle].some((precio) => precio > 0 && precio !== c.precioEnergia)))) continue;
       const costePropuesta = calcularCosteAnual(
         consumo, c.precioEnergia || 0,
         pPunta, c.precioPotenciaPunta || 0,
@@ -285,7 +315,7 @@ router.post("/comparar", async (req, res, next) => {
     }
 
     if (opciones.length === 0) {
-      return res.json({ opciones: [], mejores: null, mensaje: "No hay campañas publicadas para este tipo de suministro." });
+      return res.json({ opciones: [], mejores: null, mensaje: "No hay campañas publicadas con datos suficientes para este cálculo." });
     }
 
     const positivas = opciones.filter((o) => o.ahorroAnual > 0);
@@ -331,6 +361,10 @@ router.post("/:id/estado", async (req, res, next) => {
     if (estudio.estado === "aceptado") {
       return res.status(400).json({ error: "Un estudio aceptado no puede cambiar de estado" });
     }
+    if (["enviado", "aceptado"].includes(estado) && (!estudio.comercializadora ||
+        (vaPorPeriodos(estudio) ? !estudio.comparativaPeriodo?.resultado : !(estudio.costeAnualActual > 0 && estudio.costeAnualPropuesta > 0)))) {
+      return res.status(400).json({ error: "Completa la oferta y calcula el coste antes de enviar o aceptar el estudio" });
+    }
     estudio.estado = estado;
     if (estado === "enviado") estudio.fechaEnvio = new Date();
     if (estado === "aceptado" || estado === "rechazado") estudio.fechaRespuesta = new Date();
@@ -353,7 +387,9 @@ router.post("/:id/estado", async (req, res, next) => {
         comercializadoraDestino: estudio.comercializadora,
         comercializadoraDestinoNombre: estudio.comercializadoraNombre,
         estado: "documentacion",
-        notas: `Estudio de ahorro aceptado (ahorro ${estudio.ahorroAnual} €/año, ${estudio.ahorroPorcentaje}%)`,
+        notas: estudio.comparativaPeriodo?.resultado
+          ? `Estudio aceptado: diferencia de ${estudio.comparativaPeriodo.resultado.diferencia} € en el periodo facturado`
+          : `Estudio de ahorro aceptado (ahorro ${estudio.ahorroAnual} €/año, ${estudio.ahorroPorcentaje}%)`,
         historia: [{ estado: "documentacion", nota: "Abierto automáticamente al aceptar el estudio de ahorro" }],
       });
       estudio.tramite = tramite._id;

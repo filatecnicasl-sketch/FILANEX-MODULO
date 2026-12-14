@@ -49,17 +49,63 @@ por secciones y, arriba, unas fichas con las pantallas de la sección activa.
   Si falla el envío, conservar la pantalla abierta y reintentar: el texto y
   los archivos siguen seleccionados, pero no se conservan al recargar.
 
+## Carpintería: trabajos a medida
+
+- Si la empresa tiene Carpintería, el menú Carpintería → Trabajos permite crear
+  y consultar trabajos de clientes, con descripción, dirección de montaje,
+  fechas y estado. Cambiar de estado no envía comunicaciones al cliente.
+- En cada ficha se registran piezas y medidas con su unidad, materiales,
+  herrajes, cantidades, instrucciones de fabricación y montaje y costes
+  previstos y reales sin IVA. Marcar un material pendiente de pedir no crea
+  pedidos y añadir materiales a la ficha no mueve existencias.
+- Los totales recogen solo los costes conocidos e indican líneas incompletas.
+  La confirmación de costes completos corresponde al usuario: no presentar
+  los costes parciales como rentabilidad completa.
+- Guardar antes de subir fotos o PDF y antes de imprimir la hoja de fabricación.
+  Los trabajos se archivan en lugar de borrarse; Ver archivados permite consultarlos.
+  Si falla una creación por conexión, comprobar antes si ya se guardó.
+
 ## 2. Facturación (núcleo, siempre activo)
 
 Menú: Clientes, Proveedores, Artículos, Ventas, Compras, Tesorería, Informes.
 
 ### Clientes y proveedores
+- En Ventas → Clientes, un número que coincide con un código de ficha visible
+  muestra solo las fichas con ese código. Si no existe coincidencia exacta,
+  se mantiene la búsqueda general por código parcial, nombre, NIF, teléfono o matrícula.
 - Alta desde su pantalla o "alta rápida" dentro de facturas, albaranes, citas…
+- Para crear una ficha ordinaria de cliente, indica el nombre y un NIF válido
+  o un teléfono de contacto. Si ya existe la ficha, selecciónala en lugar de
+  crear otra. Las fichas anteriores incompletas se conservan.
 - En el alta de cliente se pide la provincia (con lista para autocompletar):
   en el alta rápida de citas y agenda también hay un campo Provincia, y se
   guarda en la dirección de la ficha del cliente.
-- El NIF/CIF se valida solo (letra correcta). Si hay duplicados, suele ser por
-  escribir el NIF con formatos distintos: bórralo y créalo una vez.
+- El NIF ya registrado impide una nueva ficha ordinaria, también con separadores
+  o diferencias de mayúsculas. SIN NIF y PENDIENTE son marcadores provisionales,
+  no identificadores fiscales. Añadir NIF vuelve a comprobar la identidad.
+- Ante posibles coincidencias se muestran los números de ficha, NIF y teléfono.
+  El usuario debe seleccionar la ficha existente o justificar expresamente que
+  es otra persona. La justificación no sustituye los datos: para distinguir
+  candidatos hacen falta NIF españoles válidos diferentes en ambas fichas o
+  teléfonos presentes en ambas y sin coincidencias. Si no los hay, se bloquea
+  con IDENTIDAD_INSUFICIENTE: completar y contrastar la ficha, no insistir con
+  otra justificación. Las excepciones mantienen una clave única para rechazar
+  reintentos simultáneos de la misma identidad normalizada. No identifica
+  personas con datos inventados o totalmente diferentes ni repara duplicados
+  antiguos. Un nombre o un teléfono compartido no autorizan una fusión.
+  El formulario y sus archivos se conservan abiertos cuando hay un conflicto.
+- Clientes y vehículos se ARCHIVAN; no se eliminan físicamente ni se borran sus
+  documentos en cascada. Incluir archivados permite consultarlos en sus listados.
+  No recomendar borrar fichas duplicadas: necesitan diagnóstico de referencias
+  y confirmación de identidad antes de cualquier consolidación controlada.
+- Citas, recepción y órdenes validan cliente, matrícula y vehículo de la misma
+  empresa. Si hay números de ficha distintos se detiene el guardado afectado.
+- Taller → Vehículos → Vínculo / titular permite registrar una corrección o un
+  cambio real de propietario con motivo. El histórico conserva el cliente de
+  cada documento; no se reescriben facturas ni se atribuyen por el nombre.
+- Para facturar órdenes de Taller o SAT hace falta una ficha activa explícita.
+  Si falta, seleccionar la ficha correcta; no crear automáticamente por nombre.
+- Una cortesía antigua sin referencias explícitas no se atribuye por nombre.
 - La ficha del cliente muestra su historial (facturas, albaranes, y si hay
   módulo taller, sus vehículos con el historial de cada uno).
 
@@ -129,7 +175,10 @@ Presupuesto → Pedido (opcional) → Albarán (opcional) → Factura.
   OCR sin descargarlas a mano.
 - El programa avisa si una factura de compra ya existe (mismo proveedor y
   número) para evitar altas duplicadas al importar.
-- Gastos: tickets y recibos con foto, también leídos por IA.
+- Gastos: si el NIF leído en la foto del ticket coincide con una única ficha
+  de proveedor de la empresa, se vincula el gasto y se usa el nombre registrado.
+  El nombre leído se conserva en la revisión. Si no hay coincidencia única,
+  se avisa: no se vinculan ni se crean proveedores por nombre.
 
 ### Tesorería
 - Cobros y pagos de cada factura, vencimientos, remesas SEPA para cobrar por
@@ -182,11 +231,17 @@ Aseguradoras, Cortesía, Operarios, Ayuda taller.
    aseguradora, según "facturar a").
 
 ### Citas
+- Sin NIF, guarda la cita normal o de peritaje como pendiente de identificar, sin alta de cliente. La matrícula solo propone una ficha. Al reabrir la cita, selecciona por NIF la ficha correcta o créala desde Clientes con su NIF. Para facturar una orden, el destinatario debe tener ficha activa con NIF válido.
 - Dos tipos: "Cita normal" (recepción/entrega) y "Peritaje" (el cliente deja
   el coche y viene el perito de la compañía: compañía obligatoria y nº de
   siniestro). Las de peritaje tienen su propia pestaña en Taller → Citas,
   con vista de agenda o de listado (muestra marca/modelo del vehículo, para
   ver de un vistazo todos los coches citados a peritar).
+- El buscador de Taller → Citas incluye citas normales y peritajes desde
+  cualquiera de las dos pestañas, también fuera del periodo visible. Busca
+  por matrícula, cliente, teléfono o motivo. La columna Tipo identifica
+  cada resultado y al abrirlo se conserva el tipo original. Al vaciar la
+  búsqueda, cada pestaña vuelve a mostrar solo su tipo de cita.
 - La cita guarda cliente (alta rápida con teléfono obligatorio), vehículo
   (alta rápida con matrícula), motivo, cortesía, compañía y notas. La cita
   se guarda siempre, aunque falte completar algún dato o se cierre sin
@@ -229,9 +284,19 @@ Aseguradoras, Cortesía, Operarios, Ayuda taller.
 - Líneas con tipo, horas, precio e IVA; materiales con artículo del catálogo.
 - "Facturar a": cliente o aseguradora (con sus condiciones: franquicia, IVA,
   suplidos…).
-- Impresión: menú imprimir de la OT → "Orden de trabajo" (con formato).
+- Impresión: menú imprimir de la OT → únicamente "Trabajos a realizar".
+  Los trabajos y las líneas de detalle continúan en páginas adicionales si no
+  caben, tanto en el navegador como en PDF. No se limita a las filas del diseño.
   La hoja de entrada se imprime desde la cita/recepción, no desde la OT.
+- Las rectificaciones y el vaciado de campos opcionales requieren Guardar
+  cambios. Al cambiar de vehículo, la orden pasa al historial del seleccionado.
+  Si se empieza un alta de cliente/vehículo, terminar Crear y seleccionar antes
+  de guardar la orden. Un nombre escrito en un vehículo no equivale a una ficha
+  de cliente: elegirla expresamente, sin enlazar automáticamente por nombre.
 - Planning: vista de carga de trabajo por día/operario.
+- Al **entregar** una orden con franquicia, puedes anotar su medio de pago.
+  Consulta o corrige el dato desde la campanita de la orden entregada.
+  Es informativo: no registra un cobro ni cambia la factura.
 - **Horas de finalizado y entrega**: cada una queda con la hora del momento
   en que se picó. Al pasar la orden a finalizado se guarda la hora de la
   finalización, y al pasarla a entregado, la de la entrega (no se copia la
@@ -247,6 +312,9 @@ Aseguradoras, Cortesía, Operarios, Ayuda taller.
   precios pactados). Se crean solas desde valoraciones/citas si no existen.
 
 ### Vehículos de cortesía
+- En **Editar préstamo** corrige salida y devolución prevista o real sin
+  cambiar el estado. La devolución real solo se edita si ya se registró.
+  Adjunta o descarga el contrato firmado en PDF desde ese mismo préstamo.
 - Parque de coches propios: se reservan desde la cita (casilla "Reservar
   cortesía") y quedan ocupados hasta la devolución.
 - Contrato de cesión: se imprime desde la ficha del vehículo de cortesía con
@@ -291,9 +359,18 @@ suministro queda actualizado solo y empieza a generar comisión cada mes.
 - Ficha por CUPS (22 caracteres, se normaliza solo): cliente, comercializadora
   actual, luz o gas, dirección del suministro (puede ser distinta a la
   fiscal), tarifa (2.0TD, 3.0TD…), potencia y consumo anual en kWh.
-- **Potencias**: en tarifa 2.0TD se apuntan punta y valle; en 3.0TD y 6.XTD
-  (alta tensión) el formulario pide las 6 potencias P1–P6, que pueden ser
-  distintas entre sí.
+- En Energía → Suministros → Nuevo suministro → «Leer factura (IA)» se puede cargar PDF, foto o captura. La importación propone vincular la ficha del titular por NIF/CIF o darla de alta al guardar. No sustituye automáticamente al titular existente. También propone vincular o dar de alta a la comercializadora emisora tras revisar su nombre, NIF/CIF y datos de contacto impresos. No confundirla con la distribuidora; la lectura por sí sola no crea fichas.
+- Al importar una factura eléctrica con IA, revisa y corrige el desglose antes
+  de guardar: potencia (kW, días, €/kW·día), energía (kWh, €/kWh), red si se
+  factura aparte, reactiva, excesos, impuesto eléctrico, alquiler, base e IVA.
+  Los datos ausentes quedan en blanco. Se consulta en la ficha y en Estudios
+  como referencia. En estudios de seis periodos, carga la factura y completa los
+  precios aplicables, red, cargos e impuestos de la oferta. La comparativa es de
+  los mismos días, no anual. Si faltan datos, no muestra ahorro.
+- **Potencias**: el listado de Suministros muestra los kW contratados de cada
+  periodo: P1 (punta) y P2 (valle) en 2.0TD, o P1–P6 en 3.0TD y 6.xTD.
+  Al importar una factura, cada potencia se propone en su periodo; revisa y
+  completa los huecos antes de confirmar.
 - **Estados del suministro**: Activo (ya está con la comercializadora, con su
   fecha de alta), En trámite (el alta o cambio está en marcha) y Baja. Al
   abrir un trámite de alta/cambio el suministro pasa solo a En trámite, y al
@@ -459,16 +536,18 @@ editor en Ajustes → Formatos. Cada formato es una plantilla visual:
 - Cada empresa tiene sus propios formatos. Los guardados del editor se envían
   en orden; si otra sesión cambia el mismo formato, se avisa del conflicto para
   no sobrescribir sus cambios silenciosamente.
+- El selector de clientes permite buscar por teléfono o matrícula de un
+  vehículo enlazado. Un vehículo sin ficha vinculada requiere selección manual.
 - Si un documento "sale en blanco" o con un diseño viejo, casi siempre es el
   formato asignado: revisar Ajustes → Formatos.
 - Consejo: para el contrato de cortesía y documentos especiales se crea un
   formato propio tipo "parte" y se maqueta ahí (no en Word).
-- En Taller, el menú de imprimir de una orden permite elegir el formato
-  disponible para ese parte. Si hay dos (por ejemplo, "Parte de trabajo" y
-  "Trabajos a realizar"), se elige el que haga falta en cada ocasión; el
-  segundo puede servir como hoja para el operario, con los trabajos en lista
-  vertical, los datos del vehículo y la aseguradora como referencia, pero sin
-  tabla ni importes.
+- En Taller → Órdenes, el menú de impresora del Tablero y de la Lista ofrece
+  únicamente "Trabajos a realizar", sin opciones separadas de orden o PDF.
+  Utiliza el formato "Trabajos a realizar" de la empresa; si no existe, el
+  parte predeterminado. Los formatos se conservan en Ajustes → Formatos.
+  Para guardar un PDF, elegir "Guardar como PDF" en el diálogo de impresión.
+  La hoja de entrada por duplicado sigue disponible desde la recepción.
 - En los partes de taller, cada trabajo se imprime en su propio renglón. Si
   aparece "POR CUENTA DEL CLIENTE" o similar, esa cabecera sale subrayada para
   distinguir el grupo. El texto largo se ajusta/expande en lugar de cortarse.

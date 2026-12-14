@@ -669,7 +669,20 @@ export default function VentasPage() {
   }, []);
 
   async function accion(id, que) {
-    if (que === "rectificativa" && !window.confirm("¿Crear factura rectificativa? Se emitirá en negativo con registro VeriFactu R1 y la original quedará rectificada.")) return;
+    if (que === "rectificativa") {
+      const f = facturas.find((x) => x._id === id);
+      const datos = f
+        ? `Factura ${f.serieNumero ?? ""} · ${f.cliente?.nombre ?? "sin cliente"} · ${euros(f.total)}\n\n`
+        : "";
+      const ok = window.confirm(
+        `ATENCIÓN: vas a crear una factura RECTIFICATIVA.\n\n${datos}` +
+          "• Se emitirá una nueva factura en negativo (registro VeriFactu R1) con el siguiente número de la serie.\n" +
+          "• La factura original quedará como «rectificada» y ya no se podrá usar.\n" +
+          "• Esta acción NO se puede deshacer desde el programa.\n\n" +
+          "¿Estás seguro de que quieres rectificarla? Pulsa Cancelar si te has equivocado."
+      );
+      if (!ok) return;
+    }
     const r = await fetch(`/api/facturas-venta/${id}/${que}`, { method: "POST" });
     if (r.ok) await cargar();
     else setError((await r.json()).error);

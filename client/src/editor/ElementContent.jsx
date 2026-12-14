@@ -32,11 +32,13 @@ export function ElementContent(props) {
     fs,
     mm,
     scale,
+    printAllRows: props.printAllRows,
+    sinAjuste: props.sinAjuste,
   };
 
   switch (el.type) {
     case "text":
-      return <TextView el={el} fs={fs} print={print} />;
+      return <TextView el={el} fs={fs} print={print} sinAjuste={props.sinAjuste} />;
     case "field":
       return <FieldView el={el} {...sub} />;
     case "textarea":
@@ -59,7 +61,7 @@ export function ElementContent(props) {
 }
 
 // ---------- Texto ----------
-function TextView({ el, fs, print }) {
+function TextView({ el, fs, print, sinAjuste }) {
   const ref = useRef(null);
   const [factor, setFactor] = useState(1);
 
@@ -68,7 +70,7 @@ function TextView({ el, fs, print }) {
   // Hay que medir también cuando termina de cargar la fuente del documento:
   // con la fuente de reserva el texto ocupa menos y parecería que cabe.
   useLayoutEffect(() => {
-    if (!print || !ref.current) return;
+    if (!print || sinAjuste || !ref.current) return;
     let cancelado = false;
 
     const ajustar = () => {
@@ -100,11 +102,12 @@ function TextView({ el, fs, print }) {
     return () => {
       cancelado = true;
     };
-  }, [print, el.text, el.fontSize, el.w, el.h]);
+  }, [print, sinAjuste, el.text, el.fontSize, el.w, el.h]);
 
   return (
     <div
       ref={ref}
+      data-parte-texto="1"
       className="h-full w-full overflow-hidden"
       style={{
         fontSize: print ? `${(el.fontSize * factor).toFixed(2)}pt` : fs(el.fontSize),
@@ -146,7 +149,7 @@ function FieldView({ el, variant, formData, onFormValue, fs, mm }) {
             style={{ fontSize: fs(el.fontSize) }}
           />
         ) : (
-          <div className="h-full w-full truncate px-1" style={{ fontSize: fs(el.fontSize), lineHeight: 1.3 }}>
+          <div data-parte-texto="1" className="h-full w-full truncate px-1" style={{ fontSize: fs(el.fontSize), lineHeight: 1.3 }}>
             {value}
           </div>
         )}
@@ -156,7 +159,7 @@ function FieldView({ el, variant, formData, onFormValue, fs, mm }) {
 }
 
 // ---------- Área de texto ----------
-function TextareaView({ el, variant, formData, onFormValue, fs, mm }) {
+function TextareaView({ el, variant, formData, onFormValue, fs, mm, sinAjuste }) {
   const print = variant === "print";
   const value = String(formData[el.fieldKey] ?? "");
   const ref = useRef(null);
@@ -166,7 +169,7 @@ function TextareaView({ el, variant, formData, onFormValue, fs, mm }) {
   // detallados…) reduce la fuente hasta que quepa en vez de cortarlo.
   // Igual que TextView: re-mide cuando termina de cargar la fuente.
   useLayoutEffect(() => {
-    if (!print || !ref.current) return;
+    if (!print || sinAjuste || !ref.current) return;
     let cancelado = false;
 
     const ajustar = () => {
@@ -197,7 +200,7 @@ function TextareaView({ el, variant, formData, onFormValue, fs, mm }) {
     return () => {
       cancelado = true;
     };
-  }, [print, value, el.fontSize, el.w, el.h]);
+  }, [print, sinAjuste, value, el.fontSize, el.w, el.h]);
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden">
@@ -217,6 +220,7 @@ function TextareaView({ el, variant, formData, onFormValue, fs, mm }) {
         ) : (
           <div
             ref={ref}
+            data-parte-texto="1"
             className="h-full w-full overflow-hidden px-1"
             style={{
               fontSize: print ? `${(el.fontSize * factor).toFixed(2)}pt` : fs(el.fontSize),
@@ -328,7 +332,7 @@ function RectView({ el }) {
 // Columnas numéricas: se alinean a la derecha, como en el PDF.
 const COL_DERECHA = ["CANT.", "CANT", "UDS", "PRECIO", "IMPORTE", "IVA", "DTO", "TOTAL"];
 
-function TableView({ el, variant, formData, onFormValue, fs, mm }) {
+function TableView({ el, variant, formData, onFormValue, fs, mm, printAllRows }) {
   const numCol = el.showRowNumbers ? 5 : 0; // mm
   const totalFrac = el.columns.reduce((a, c) => a + c.width, 0) || 1;
   const availW = el.w - numCol;
@@ -352,7 +356,7 @@ function TableView({ el, variant, formData, onFormValue, fs, mm }) {
           <col key={i} style={{ width: mm((c.width / totalFrac) * availW) }} />
         ))}
       </colgroup>
-      <tbody>
+      <thead>
         {el.groupTitle && (
           <tr style={{ height: mm(groupH) }}>
             <td
@@ -388,7 +392,9 @@ function TableView({ el, variant, formData, onFormValue, fs, mm }) {
             </td>
           ))}
         </tr>
-        {Array.from({ length: el.rows }, (_, r) => {
+      </thead>
+      <tbody>
+        {Array.from({ length: printAllRows && Array.isArray(formData.lineas) ? Math.max(1, formData.lineas.length) : el.rows }, (_, r) => {
           // Filas especiales de la factura de taller (cabecera de bloque y
           // subtotal): viajan marcadas desde el servidor.
           const estiloFila = formData[`tbl_${el.id}_${r}_estilo`];

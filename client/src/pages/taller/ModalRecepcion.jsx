@@ -3,6 +3,7 @@ import { SignatureField } from "../../editor/SignatureField.jsx";
 import { imprimirHojaEntrada } from "../../components/MenuImprimirOrden.jsx";
 import { useCierreProtegido } from "../../lib/cierreProtegido.js";
 import { urlApiConSesion } from "../../lib/sesion.js";
+import RegistroRecepcion from "./RegistroRecepcion.jsx";
 
 const campo = "input w-full";
 
@@ -15,7 +16,9 @@ export default function ModalRecepcion({ orden, recienCreada = false, onCerrar, 
   const [fotos, setFotos] = useState(orden.recepcionDigital?.fotos ?? []);
   const [firma, setFirma] = useState(orden.recepcionDigital?.firma ?? null);
   const [refirmando, setRefirmando] = useState(false);
-  const [nombre, setNombre] = useState(orden.recepcionDigital?.firma?.nombre ?? orden.clienteNombre ?? "");
+  const [personaGuardada, setPersonaGuardada] = useState(orden.personaRecepcion ?? "");
+  const [personaRecepcion, setPersonaRecepcion] = useState(personaGuardada);
+  const [nombre, setNombre] = useState(orden.recepcionDigital?.firma?.nombre ?? (personaGuardada || orden.clienteNombre || ""));
   const [dni, setDni] = useState(orden.recepcionDigital?.firma?.dni ?? "");
   const [trazo, setTrazo] = useState(null); // dataURL del lienzo
   const [lienzoKey, setLienzoKey] = useState(0); // remontar para limpiar
@@ -23,6 +26,29 @@ export default function ModalRecepcion({ orden, recienCreada = false, onCerrar, 
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState(null);
   const inputFotos = useRef(null);
+
+  async function guardarPersonaRecepcion() {
+    setGuardando(true);
+    setError(null);
+    try {
+      const respuesta = await fetch(`/api/taller/ordenes/${orden._id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ personaRecepcion: personaRecepcion.trim() || null, personaRecepcionAnterior: personaGuardada || null }),
+      });
+      const datos = await respuesta.json();
+      if (!respuesta.ok) throw new Error(datos.error || "No se pudo guardar quién entregó el vehículo");
+      const guardada = datos.personaRecepcion ?? "";
+      setPersonaGuardada(guardada);
+      setPersonaRecepcion(guardada);
+      if (!firma && !trazo) setNombre(guardada || orden.clienteNombre || "");
+      onGuardada?.();
+    } catch (errorGuardar) {
+      setError(errorGuardar.message);
+    } finally {
+      setGuardando(false);
+    }
+  }
 
   async function subirFotos(e) {
     const archivos = Array.from(e.target.files ?? []);
@@ -105,6 +131,19 @@ export default function ModalRecepcion({ orden, recienCreada = false, onCerrar, 
         )}
 
         <div className="space-y-5">
+          <section className="flex flex-wrap items-end gap-2">
+            {orden.citaRecepcion?.nombre && <p className="basis-full text-sm text-slate-500">Cita a nombre de: {orden.citaRecepcion.nombre}</p>}
+            <label className="flex-1 text-sm">
+              Persona que entrega el vehículo
+              <input className={campo} value={personaRecepcion} maxLength={160} autoComplete="off" disabled={guardando}
+                onChange={(event) => setPersonaRecepcion(event.target.value)} />
+            </label>
+            <button type="button" className="btn-primary" onClick={guardarPersonaRecepcion}
+              disabled={guardando || personaRecepcion.trim() === personaGuardada}>
+              Guardar persona de recepción
+            </button>
+          </section>
+          <RegistroRecepcion ordenId={orden._id} editable />
           <section>
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">

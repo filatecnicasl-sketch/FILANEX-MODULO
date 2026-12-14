@@ -4,8 +4,9 @@ import Gasto, {
   deduciblePorCategoria,
   FORMAS_PAGO_GASTO,
 } from "../models/Gasto.js";
+import Proveedor from "../models/Proveedor.js";
 import { extraerTicket } from "../services/ocr-gemini.js";
-import { normalizarNIF } from "../services/validacion.js";
+import { normalizarNIF, validarNIF } from "../services/validacion.js";
 import { cuadrarIva } from "../services/validar-ocr.js";
 import { contextoActual, conContexto } from "../models/tenant.js";
 import { contextoTrasSubida } from "../middleware/empresa.js";
@@ -35,6 +36,22 @@ function cuadrarImportes({ base, cuotaIva, total, tipoIva }) {
     cuotaIva: cuadrado.cuotaIva,
     total: cuadrado.total,
     tipoIva: cuadrado.tipoIva || tipo,
+  };
+}
+
+async function identificarProveedorTicket(valor) {
+  const nif = normalizarNIF(valor);
+  if (!validarNIF(nif)) {
+    return { aviso: "No se ha vinculado un proveedor: revisa el NIF del comercio." };
+  }
+  const separador = "[\\s.\\-]*";
+  const patron = new RegExp("^" + separador + [...nif].join(separador) + separador + "$", "i");
+  const fichas = await Proveedor.find({ nif: patron }).select("nombre nif").limit(2).lean();
+  if (fichas.length === 1) return { proveedor: fichas[0] };
+  return {
+    aviso: fichas.length
+      ? "Hay varias fichas con ese NIF. Revisa Proveedores: no se ha vinculado ninguna."
+      : "No hay un proveedor registrado con ese NIF. El ticket queda sin vincular para su revisión.",
   };
 }
 
@@ -195,12 +212,13 @@ router.post("/ticket", subida.single("ticket"), contextoTrasSubida, async (req, 
     }
 
     return await conContexto(empresa, async () => {
+      const { proveedor, aviso } = await identificarProveedorTicket(extraccion.nifComercio);
       const nombreFichero = `${Date.now()}-${(req.file.originalname || "ticket.jpg").replace(/[^\w.\-]+/g, "_")}`;
       const remoto = `uploads/${slugActual()}/tickets/${nombreFichero}`;
       await guardarArchivo(remoto, req.file.buffer, req.file.mimetype || "application/octet-stream");
       const ficheroUrl = urlPublica(remoto);
 
-      const avisos = [];
+      const avisos = aviso ? [aviso] : [];
       if (!extraccion.conDatosFiscales) {
         avisos.push(
           "El ticket no lleva tus datos fiscales: el IVA no es deducible. Pide factura al establecimiento si te interesa deducirlo."
@@ -221,8 +239,9 @@ router.post("/ticket", subida.single("ticket"), contextoTrasSubida, async (req, 
 
       const gasto = await Gasto.create({
         ...datosDesdeCuerpo({
-          comercio: extraccion.comercio,
+          comercio: proveedor?.nombre ?? extraccion.comercio,
           nifComercio: extraccion.nifComercio,
+          proveedor: proveedor?._id,
           concepto: extraccion.concepto,
           categoria: extraccion.categoria ?? "otros",
           fecha: extraccion.fecha,
@@ -250,9 +269,21 @@ router.put("/:id", async (req, res, next) => {
   try {
     const gasto = await Gasto.findById(req.params.id);
     if (!gasto) return res.status(404).json({ error: "Gasto no encontrado" });
-    Object.assign(gasto, datosDesdeCuerpo(req.body, gasto.toObject()));
+    const datos = datosDesdeCuerpo(req.body, gasto.toObject());
+    let aviso;
+    if (gasto.origen === "ocr") {
+      datos.proveedor = gasto.proveedor;
+      if (req.body.nifComercio !== undefined && normalizarNIF(req.body.nifComercio) !== normalizarNIF(gasto.nifComercio)) {
+        datos.nifComercio = normalizarNIF(req.body.nifComercio);
+        const resultado = await identificarProveedorTicket(datos.nifComercio);
+        datos.proveedor = resultado.proveedor?._id ?? null;
+        datos.comercio = resultado.proveedor?.nombre ?? datos.comercio;
+        aviso = resultado.aviso;
+      }
+    }
+    Object.assign(gasto, datos);
     await gasto.save();
-    res.json(conDerivados(gasto));
+    res.json({ ...conDerivados(gasto), ...(aviso ? { avisos: [aviso] } : {}) });
   } catch (err) {
     next(err);
   }

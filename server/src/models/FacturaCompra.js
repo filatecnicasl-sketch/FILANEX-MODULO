@@ -48,6 +48,7 @@ const facturaCompraSchema = new Schema(
     },
     origen: { type: String, enum: ["ocr", "manual"], default: "manual" },
     albaranes: [{ type: Schema.Types.ObjectId, ref: "AlbaranCompra" }], // conciliación
+    trabajoCarpinteria: { type: Schema.Types.ObjectId, ref: "TrabajoCarpinteria" },
     pagos: [
       {
         fecha: { type: Date, default: Date.now },

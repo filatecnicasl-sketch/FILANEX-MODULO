@@ -18,7 +18,15 @@ export default function AyudaTallerPage() {
           </p>
         </Seccion>
 
+        <Seccion titulo="Cliente, matrícula e integridad del historial">
+          <p>Las citas, recepciones y órdenes comprueban que cliente y vehículo pertenecen a esta empresa y corresponden entre sí. Si aparecen dos números de ficha distintos, revisa la discrepancia antes de guardar: una recepción no cambia automáticamente el propietario.</p>
+          <p>En <K>Taller → Vehículos → Vínculo / titular</K> puedes distinguir una corrección de vínculo de un cambio real de propietario. Selecciona la ficha contrastada e indica el motivo. Se registra el cambio, pero las citas, órdenes y documentos históricos conservan su cliente original.</p>
+          <p>Archivar conserva las fichas y su historial; en Vehículos puedes incluir los archivados para consultarlos. No se archiva un coche con un préstamo de cortesía activo. Para facturar desde Taller o SAT debe haber una ficha de cliente activa; no se identifica a una persona por su nombre solamente.</p>
+          <p>Las cortesías antiguas sin referencias contrastables no se atribuyen a un cliente solo porque coincida el nombre. Deben revisarse antes de usarlas como prueba de identidad o titularidad.</p>
+        </Seccion>
+
         <Seccion titulo="Citas (Taller → Citas)">
+          <p>Si aún no tienes el NIF, guarda la cita como cliente pendiente de identificar: no se crea ninguna ficha. Al reabrirla, busca por NIF y selecciona el cliente correcto. Si no existe, créalo desde Clientes con su NIF y vuelve a la cita. La matrícula propone el titular, pero debes confirmarlo.</p>
           <Paso n={1}>
             Pulsa <K>Nueva cita</K> o haz clic en el hueco del calendario. La hora de entrada se ofrece
             de <b>07:00 a 10:00</b> (lo habitual al dejar el coche); elige <i>«Otra hora…»</i> para
@@ -36,7 +44,10 @@ export default function AyudaTallerPage() {
           </Paso>
           <p>
             La caja de búsqueda de arriba encuentra citas por <b>cualquier dato</b>: matrícula, cliente,
-            teléfono o motivo, estén en la fecha que estén.
+            teléfono o motivo, también fuera del periodo visible. Al escribir, busca tanto en las
+            <b> citas normales como en las de peritaje</b>, desde cualquiera de las dos pestañas.
+            La columna <b>Tipo</b> distingue cada resultado. Al borrar la búsqueda, cada pestaña vuelve
+            a mostrar solo su tipo de cita.
           </p>
           <p>
             <K>Hoy</K> abre directamente las citas de hoy; las flechas permiten avanzar o retroceder día a día.
@@ -64,7 +75,7 @@ export default function AyudaTallerPage() {
           <p>
             Son las citas en las que el cliente solo deja el coche para que venga el <b>perito</b> de la
             compañía: llevan compañía de seguros y nº de siniestro obligatorios, y tienen su propia
-            pestaña (no se mezclan con las citas normales de taller/recepción).
+            pestaña para organizar el trabajo. Al buscar, se incluyen ambos tipos y se indica cuál es cada cita.
           </p>
           <p>
             Dentro de esa pestaña hay dos vistas: <b>Agenda</b> (calendario) y <b>Lista</b>, que muestra
@@ -107,7 +118,9 @@ export default function AyudaTallerPage() {
         <Seccion titulo="Órdenes de trabajo">
           <p>
             El tablero muestra las órdenes por estado (Recepción, Diagnóstico, En reparación, Listo,
-            Entregado). Cambia el estado arrastrando la tarjeta o desde la ficha.
+            Entregado). Cambia el estado arrastrando la tarjeta o desde la ficha. Al entregar una orden con
+            franquicia puedes anotar su medio de pago y consultarlo o corregirlo desde la campanita.
+            Esto no registra un cobro ni modifica la factura.
           </p>
           <Sub>Ficha de la orden (botón Editar)</Sub>
           <p>
@@ -128,8 +141,14 @@ export default function AyudaTallerPage() {
           </p>
           <Sub>Imprimir</Sub>
           <p>
-            El menú de impresora de cada orden ofrece: <b>hoja de entrada</b> (las dos copias),
-            <b> orden de trabajo</b> para el operario y <b>hoja de entrega</b>.
+            El menú de impresora de cada orden, tanto en Tablero como en Lista, ofrece únicamente
+            <b> Trabajos a realizar</b>. Utiliza el formato de ese nombre de tu empresa; si no existe,
+            utiliza su parte predeterminado. Para guardar una copia en PDF, elige <b>Guardar como PDF</b>
+            en el diálogo de impresión. Los trabajos solicitados se mantienen de arriba abajo y, si no caben, continúan en hojas numeradas sin reducir la letra. También se imprimen todas las líneas de detalle, aunque superen las filas del diseño. La hoja de entrada por duplicado sigue disponible desde la recepción.
+          </p>
+          <Sub>Rectificar una orden</Sub>
+          <p>
+            En <K>Editar</K> puedes corregir o vaciar los campos opcionales. Pulsa <K>Guardar cambios</K> para conservarlos al volver a abrir. Si eliges otro vehículo existente, se actualizan su matrícula y su historial. Termina cualquier alta de cliente o vehículo con <K>Crear y seleccionar</K> antes de guardar la orden.
           </p>
         </Seccion>
 
@@ -204,7 +223,7 @@ export default function AyudaTallerPage() {
           <Paso n={5}>
             En la ficha del <b>vehículo del cliente</b>, la pestaña «Cortesías» del historial muestra
             qué coche de cortesía le prestaron y entre qué fechas (no solo en la ficha del coche de
-            cortesía).
+            cortesía). Desde Editar préstamo puedes corregir las fechas sin cambiar su estado y adjuntar o descargar el contrato firmado en PDF.
           </Paso>
         </Seccion>
 
